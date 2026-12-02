@@ -1,7 +1,7 @@
 all: .cache/xcframeworks/.selected-archive
 
-MPV_XCFRAMEWORKS_VERSION=v2.27.0-ios.15
-MPV_XCFRAMEWORKS_SHA256SUM=2e8a93d7005a4294916cebe9c1eb79dc9f4367ca3036fc1e6f44735938be036b
+MPV_XCFRAMEWORKS_VERSION=v2.27.0-ios.16
+MPV_XCFRAMEWORKS_SHA256SUM=df2b3f35254be9af9eeb077e6d4816dd512083fb05ea582d4ba074ca9854cc49
 MPV_XCFRAMEWORKS_LOCAL_ARCHIVE ?= $(wildcard local_libmpv/libmpv-xcframeworks-ios-universal.tar.gz)
 
 ifeq ($(strip $(MPV_XCFRAMEWORKS_LOCAL_ARCHIVE)),)
