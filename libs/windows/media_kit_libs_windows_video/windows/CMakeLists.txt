@@ -69,8 +69,8 @@ endfunction()
 # Detect architecture and set appropriate libmpv archive
 if(${FLUTTER_TARGET_PLATFORM} STREQUAL "windows-x64")
   set(LIBMPV_ARCH "x86_64")
-  set(LIBMPV "mpv-dev-x86_64-git-10fe755.7z")
-  set(LIBMPV_MD5 "f1f8b2ac6821efef03a6dab7da3bdbc7")
+  set(LIBMPV "mpv-dev-x86_64-git-db0c190.7z")
+  set(LIBMPV_MD5 "0d1ab5a67e2fb420e771a2eff0fead33")
 else()
   set(LIBMPV_ARCH "aarch64")
   set(LIBMPV "mpv-dev-aarch64-20260219-git-d93c669.7z")
@@ -78,7 +78,7 @@ else()
 endif()
 
 # Download URL for the libmpv archive from the latest release.
-set(LIBMPV_URL "https://github.com/bota-official/bota/releases/download/v0.4.3/${LIBMPV}")
+set(LIBMPV_URL "https://github.com/bota-official/bota/releases/download/v0.5.3/${LIBMPV}")
 
 # Local testing override. Drop a matching mpv-dev-<arch>-*.7z into this folder,
 # or pass -DMEDIA_KIT_LIBMPV_LOCAL_ARCHIVE=/path/to/mpv-dev-<arch>-*.7z.
