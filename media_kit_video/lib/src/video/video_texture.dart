@@ -817,6 +817,9 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
                                               if (id != null &&
                                                   rect != null &&
                                                   _visible) {
+                                                final initialTexture =
+                                                    rect.width <= 1.0 &&
+                                                        rect.height <= 1.0;
                                                 final view = SizedBox(
                                                   // Apply aspect ratio if provided.
                                                   width: videoViewParameters
@@ -830,19 +833,26 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
                                                   child: Stack(
                                                     children: [
                                                       const SizedBox(),
-                                                      Positioned.fill(
-                                                        child: Texture(
-                                                          textureId: id,
-                                                          filterQuality:
-                                                              videoViewParameters
-                                                                  .filterQuality,
+                                                      // Android's initial 1x1 SurfaceProducer
+                                                      // has no video frame. Keep it out of
+                                                      // the compositor until it is resized;
+                                                      // covering it with a Flutter color
+                                                      // layer still submits that surface.
+                                                      if (defaultTargetPlatform !=
+                                                              TargetPlatform.android ||
+                                                          !initialTexture)
+                                                        Positioned.fill(
+                                                          child: Texture(
+                                                            textureId: id,
+                                                            filterQuality:
+                                                                videoViewParameters
+                                                                    .filterQuality,
+                                                          ),
                                                         ),
-                                                      ),
                                                       // Keep the |Texture| hidden before the first frame renders. In native implementation, if no default frame size is passed (through VideoController), a starting 1 pixel sized texture/surface is created to initialize the render context & check for H/W support.
                                                       // This is then resized based on the video dimensions & accordingly texture ID, texture, EGLDisplay, EGLSurface etc. (depending upon platform) are also changed. Just don't show that 1 pixel texture to the UI.
                                                       // NOTE: Unmounting |Texture| causes the |MarkTextureFrameAvailable| to not do anything on GNU/Linux.
-                                                      if (rect.width <= 1.0 &&
-                                                          rect.height <= 1.0)
+                                                      if (initialTexture)
                                                         Positioned.fill(
                                                           child: Container(
                                                             color:
