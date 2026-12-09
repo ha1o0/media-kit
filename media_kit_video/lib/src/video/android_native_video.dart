@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-/// The native container owns the whole playback viewport, including letterbox
-/// bars. Only its child SurfaceView follows the video fit; Flutter therefore
-/// composites every control above the same stable platform-view boundary.
+/// The native container spans the whole playback viewport, letterbox bars
+/// included, and stays transparent: the bars are the Video viewport fill
+/// painted beneath it. Only its child SurfaceView follows the video fit;
+/// Flutter therefore composites every control above the same stable
+/// platform-view boundary.
 class AndroidNativeVideo extends StatefulWidget {
   const AndroidNativeVideo(
       {super.key,

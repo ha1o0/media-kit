@@ -52,7 +52,11 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
             }
         };
         container = new FrameLayout(context);
-        container.setBackgroundColor(Color.BLACK);
+        // Inside Flutter the letterbox bars come from the Video viewport fill
+        // painted beneath this view. An opaque container would sit above
+        // Flutter controls that cross the bars until the first video frame,
+        // cutting off their outer halves. PiP has no Flutter content beneath.
+        container.setBackgroundColor(pictureInPicture ? Color.BLACK : Color.TRANSPARENT);
         container.setClipChildren(true);
         container.setClipToPadding(true);
         container.setFocusable(false);
