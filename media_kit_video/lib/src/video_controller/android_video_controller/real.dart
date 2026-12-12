@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 import 'package:media_kit_video/src/utils/android_video_output.dart';
 import 'package:media_kit_video/src/utils/android_direct_output.dart';
 import 'package:media_kit_video/src/utils/android_dolby_gpu_recovery.dart';
+import 'package:media_kit_video/src/utils/android_native_frame_gate.dart';
 import 'package:media_kit_video/src/utils/video_backdrop_message.dart';
 import 'dart:collection';
 import 'package:flutter/services.dart';
@@ -87,6 +88,56 @@ class AndroidVideoController extends PlatformVideoController {
   Completer<void>? _surfaceReady;
   String? _appliedSurfaceKey;
   AndroidDolbyGpuRecovery? _dolbyGpuRecovery;
+  final _frameGate = AndroidNativeFrameGate();
+  StreamSubscription<Duration>? _positionSubscription;
+  Timer? _nonSeekableRevealTimer;
+
+  bool get _canRevealNativeFrame =>
+      !_disposed &&
+      !_closing &&
+      !_preparingOutput &&
+      _nativeSurfaceSelected &&
+      !_pictureInPictureSurface &&
+      _appliedSurfaceKey != null &&
+      (wid.value ?? 0) != 0;
+
+  void _notifyNativeFrameReady(bool ready, {int wid = 0}) {
+    if (_disposed || _closing) return;
+    unawaited(() async {
+      try {
+        final handle = await player.handle;
+        if (_disposed || _closing) return;
+        await _channel.invokeMethod<void>(
+          'VideoOutputManager.SetNativeFrameReady',
+          {
+            'handle': handle.toString(),
+            'ready': ready,
+            'wid': wid,
+          },
+        );
+      } on MissingPluginException {
+        // Older embeddings do not implement the native pre-frame cover.
+      } on PlatformException catch (error) {
+        debugPrint('Native video frame readiness update failed: $error');
+      }
+    }());
+  }
+
+  void _revealNativeFrameIfReady(int? readyWid) {
+    if (readyWid == null || readyWid == 0) return;
+    _nonSeekableRevealTimer?.cancel();
+    _nonSeekableRevealTimer = null;
+    _notifyNativeFrameReady(true, wid: readyWid);
+  }
+
+  void _onPlaybackRestart() {
+    _revealNativeFrameIfReady(
+      _frameGate.onPlaybackRestart(
+        canReveal: _canRevealNativeFrame,
+        wid: wid.value,
+      ),
+    );
+  }
 
   String _surfaceKey(String output) => '${wid.value}|'
       '${output == 'mediacodec_embed' ? _subtitleWid : 0}|'
@@ -280,6 +331,10 @@ class AndroidVideoController extends PlatformVideoController {
     _preparingOutput = true;
     _outputGeneration++;
     _appliedSurfaceKey = null;
+    _nonSeekableRevealTimer?.cancel();
+    _nonSeekableRevealTimer = null;
+    _frameGate.resetForMedia();
+    _notifyNativeFrameReady(false);
     try {
       await _configureBeforeDecode();
     } finally {
@@ -436,6 +491,10 @@ class AndroidVideoController extends PlatformVideoController {
     _outputGeneration++;
     _dolbyGpuRecovery = null;
     _appliedSurfaceKey = null;
+    _nonSeekableRevealTimer?.cancel();
+    _nonSeekableRevealTimer = null;
+    _frameGate.resetForMedia();
+    _notifyNativeFrameReady(false);
     _directAllowed = false;
     _directActive = false;
     _fileVideoOutput = null;
@@ -534,6 +593,18 @@ class AndroidVideoController extends PlatformVideoController {
           '${currentPosition.inMilliseconds / 1000}',
           'absolute+exact'
         ], waitForInitialization: false);
+      } else if (_nativeSurfaceSelected && !_pictureInPictureSurface) {
+        final targetWid = wid.value;
+        _nonSeekableRevealTimer?.cancel();
+        _nonSeekableRevealTimer = Timer(const Duration(milliseconds: 120), () {
+          if (stale() || wid.value != targetWid) return;
+          _revealNativeFrameIfReady(
+            _frameGate.onNonSeekableRebind(
+              canReveal: _canRevealNativeFrame,
+              wid: wid.value,
+            ),
+          );
+        });
       }
       if (direct) nativeHdrActive.value = true;
       if (direct && _backdropTransfer != _directTransfer) {
@@ -551,12 +622,29 @@ class AndroidVideoController extends PlatformVideoController {
     super.player,
     super.configuration,
   ) {
+    final existingParams = player.state.videoParams;
+    _frameGate.seedVideoDimensions(
+      existingParams.dw ?? existingParams.w,
+      existingParams.dh ?? existingParams.h,
+    );
     wid.addListener(widListener);
     platform.onBeforeDecodeHooks.add(_onBeforeDecode);
     platform.onUnloadHooks.add(_onUnload);
     platform.beforePropertySet.add(_beforePropertySet);
     platform.beforeCommand.add(_beforeCommand);
     platform.beforeScreenshot.add(_leaveDirectOutput);
+    platform.addPlaybackRestartListener(_onPlaybackRestart);
+    _positionSubscription = player.stream.position.listen((position) {
+      _revealNativeFrameIfReady(
+        _frameGate.onPosition(
+          position: position,
+          playing: player.state.playing,
+          buffering: player.state.buffering,
+          canReveal: _canRevealNativeFrame,
+          wid: wid.value,
+        ),
+      );
+    });
     videoParamsSubscription = player.stream.videoParams.listen(
       (event) => lock.synchronized(() async {
         if (_disposed || _closing) return;
@@ -570,6 +658,14 @@ class AndroidVideoController extends PlatformVideoController {
           sourceWidth = event.dh ?? 0;
           sourceHeight = event.dw ?? 0;
         }
+        _revealNativeFrameIfReady(
+          _frameGate.onVideoDimensions(
+            width: sourceWidth,
+            height: sourceHeight,
+            canReveal: _canRevealNativeFrame,
+            wid: wid.value,
+          ),
+        );
         final views = ui.PlatformDispatcher.instance.views;
         final display = views.isEmpty ? null : views.first.display.size;
         final surface = display == null
@@ -752,8 +848,12 @@ class AndroidVideoController extends PlatformVideoController {
     platform.beforePropertySet.remove(_beforePropertySet);
     platform.beforeCommand.remove(_beforeCommand);
     platform.beforeScreenshot.remove(_leaveDirectOutput);
+    platform.removePlaybackRestartListener(_onPlaybackRestart);
+    _nonSeekableRevealTimer?.cancel();
+    _nonSeekableRevealTimer = null;
     wid.removeListener(widListener);
     wid.dispose();
+    await _positionSubscription?.cancel();
     await videoParamsSubscription?.cancel();
     await _renderLogSubscription?.cancel();
     final handle = await player.handle;
@@ -858,6 +958,7 @@ class AndroidVideoController extends PlatformVideoController {
                 if (wid == controller.wid.value && changed) {
                   unawaited(controller.widListener());
                 } else {
+                  controller._frameGate.onSurfaceBindingChanged(wid);
                   controller.wid.value = wid;
                 }
                 if (controller._preparingOutput &&

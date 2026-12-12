@@ -18,6 +18,7 @@ import io.flutter.plugin.platform.PlatformView;
 final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback, DisplayManager.DisplayListener {
     final SurfaceView view;
     private final SurfaceView subtitles;
+    private final View cover;
     private final FrameLayout container;
     private double x, y, width = 1, height = 1;
     private int rotation;
@@ -29,6 +30,8 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
     private final DisplayManager displays;
     private boolean available;
     private boolean disposed;
+    private boolean frameReady;
+    private int coverRevealGeneration;
     // SurfaceView retains a Java Surface wrapper while its native buffers can
     // be replaced by visibility/size changes during PiP transitions.
     long surfaceGeneration;
@@ -64,6 +67,19 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
         subtitles.setFocusable(false);
         subtitles.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         container.addView(subtitles, new FrameLayout.LayoutParams(1, 1));
+        // Cover the SurfaceView punch-hole with opaque black until mpv renders
+        // a frame, so a paused FlutterSurfaceView behind the window cannot show
+        // through the video rect before playback begins.
+        cover = new View(context);
+        cover.setBackgroundColor(Color.BLACK);
+        cover.setFocusable(false);
+        cover.setClickable(false);
+        cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        frameReady = pictureInPicture;
+        cover.setVisibility(frameReady ? View.GONE : View.VISIBLE);
+        container.addView(cover, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         subtitles.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(@NonNull SurfaceHolder holder) {
                 subtitleGeneration++;
@@ -114,6 +130,28 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
     android.view.Surface subtitleSurface() {
         final android.view.Surface surface = subtitles.getHolder().getSurface();
         return surface != null && surface.isValid() ? surface : null;
+    }
+
+    void setFrameReady(boolean ready) {
+        if (disposed || pictureInPicture) return;
+        if (frameReady == ready) return;
+        frameReady = ready;
+        final int generation = ++coverRevealGeneration;
+        if (!ready) {
+            cover.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (!cover.isAttachedToWindow()) {
+            cover.setVisibility(View.GONE);
+            return;
+        }
+        // Wait one vsync so the first video buffer is latched on the Surface
+        // before opening the SurfaceView punch-hole.
+        cover.postOnAnimation(() -> {
+            if (!disposed && frameReady && generation == coverRevealGeneration) {
+                cover.setVisibility(View.GONE);
+            }
+        });
     }
 
     private void changed() { if (!disposed) output.selectNativeSurface(); }
@@ -181,6 +219,7 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
     }
     @Override public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
         available = false;
+        setFrameReady(false);
         changed();
     }
     @Override public void onDisplayAdded(int id) { changed(); }

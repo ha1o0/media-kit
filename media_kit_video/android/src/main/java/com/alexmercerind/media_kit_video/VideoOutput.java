@@ -182,6 +182,16 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
         backdrop.setEnabled(false, "");
     }
 
+    void setNativeFrameReady(boolean ready, long expectedWid) {
+        synchronized (lock) {
+            if (disposed || closing) return;
+            if (ready && expectedWid != 0 && expectedWid != wid) return;
+            for (HdrVideoPlatformView view : nativeViews) {
+                view.setFrameReady(ready);
+            }
+        }
+    }
+
     private void setSurfaceSize(int width, int height, boolean force) {
         synchronized (lock) {
             if (closing || disposed) return;

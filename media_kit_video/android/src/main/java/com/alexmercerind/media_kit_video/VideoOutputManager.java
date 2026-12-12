@@ -70,6 +70,13 @@ public class VideoOutputManager {
         }
     }
 
+    public void setNativeFrameReady(long handle, boolean ready, long wid) {
+        synchronized (lock) {
+            VideoOutput output = videoOutputs.get(handle);
+            if (output != null) output.setNativeFrameReady(ready, wid);
+        }
+    }
+
     public void setSurfaceSize(long handle, int width, int height) {
         synchronized (lock) {
             Log.i(TAG, String.format(Locale.ENGLISH, "com.alexmercerind.media_kit_video.VideoOutputManager.setSurfaceSize: %d %d %d", handle, width, height));

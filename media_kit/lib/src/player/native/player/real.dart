@@ -1481,7 +1481,35 @@ class NativePlayer extends PlatformPlayer {
       );
     }
     observedEvents.remove(event);
-    _logError(mpv.mpv_request_event(ctx, event, 0), 'unobserveEvent($event)');
+    final keepRestartEvent =
+        event == generated.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART &&
+            _playbackRestartListeners.isNotEmpty;
+    if (!keepRestartEvent) {
+      _logError(mpv.mpv_request_event(ctx, event, 0), 'unobserveEvent($event)');
+    }
+  }
+
+  /// Subscribes to [MPV_EVENT_PLAYBACK_RESTART] without conflicting with a
+  /// single-consumer [observeEvent] caller.
+  void addPlaybackRestartListener(void Function() listener) {
+    if (!_playbackRestartListeners.contains(listener)) {
+      _playbackRestartListeners.add(listener);
+    }
+    if (!disposed && completer.isCompleted) {
+      _logError(
+        mpv.mpv_request_event(
+          ctx,
+          generated.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART,
+          1,
+        ),
+        'addPlaybackRestartListener',
+      );
+    }
+  }
+
+  /// Removes a listener registered with [addPlaybackRestartListener].
+  void removePlaybackRestartListener(void Function() listener) {
+    _playbackRestartListeners.remove(listener);
   }
 
   /// Invokes command for the internal libmpv instance of this [Player].
@@ -1644,6 +1672,17 @@ class NativePlayer extends PlatformPlayer {
       );
     }
 
+    if (event.ref.event_id ==
+        generated.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART) {
+      for (final listener in _playbackRestartListeners.toList()) {
+        try {
+          listener();
+        } catch (exception, stacktrace) {
+          print(exception);
+          print(stacktrace);
+        }
+      }
+    }
     if (event.ref.event_id == generated.mpv_event_id.MPV_EVENT_START_FILE) {
       final playlist = state.playlist;
       _subtitleErrorRouter.reset(
@@ -2984,6 +3023,9 @@ class NativePlayer extends PlatformPlayer {
 
   /// The methods which must execute synchronously before playback of a source can end.
   final List<Future<void> Function()> onUnloadHooks = [];
+
+  /// Internal multi-listener notifications for MPV_EVENT_PLAYBACK_RESTART.
+  final List<void Function()> _playbackRestartListeners = [];
 
   /// Synchronization & mutual exclusion between methods of this class.
   static final Lock lock = Lock();

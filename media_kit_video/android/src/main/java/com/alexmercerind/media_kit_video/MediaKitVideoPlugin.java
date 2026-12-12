@@ -175,6 +175,15 @@ public class MediaKitVideoPlugin implements FlutterPlugin, MethodCallHandler {
                 result.success(null);
                 break;
             }
+            case "VideoOutputManager.SetNativeFrameReady": {
+                final long handle = Long.parseLong(call.argument("handle"));
+                final boolean ready = Boolean.TRUE.equals(call.argument("ready"));
+                final Number widArg = call.argument("wid");
+                final long wid = widArg == null ? 0L : widArg.longValue();
+                videoOutputManager.setNativeFrameReady(handle, ready, wid);
+                result.success(null);
+                break;
+            }
             case "Utils.SupportsNativeVideo": {
                 WindowManager wm = (WindowManager) applicationContext.getSystemService(Context.WINDOW_SERVICE);
                 final android.view.Display display = wm == null ? null : wm.getDefaultDisplay();
