@@ -208,9 +208,8 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
         subtitles.setScaleX(mirror ? -1 : 1);
     }
     @Override public void surfaceCreated(@NonNull SurfaceHolder holder) {
-        surfaceGeneration++;
-        available = true;
-        changed();
+        // Android always follows creation with surfaceChanged. Publish the
+        // sized buffer once so the same Surface doesn't restart mpv twice.
     }
     @Override public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int w, int h) {
         surfaceGeneration++;

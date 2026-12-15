@@ -1,4 +1,58 @@
-import 'dart:ui' show Size;
+import 'dart:ui' show Rect, Size;
+
+class AndroidSurfaceBinding {
+  final int? wid;
+  final int subtitleWid;
+  final Rect? rect;
+  final int hdrCapabilities;
+  final bool native;
+  final bool pictureInPicture;
+  final String output;
+
+  const AndroidSurfaceBinding({
+    required this.wid,
+    required this.subtitleWid,
+    required this.rect,
+    required this.hdrCapabilities,
+    required this.native,
+    required this.pictureInPicture,
+    required this.output,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is AndroidSurfaceBinding &&
+      wid == other.wid &&
+      subtitleWid == other.subtitleWid &&
+      rect == other.rect &&
+      hdrCapabilities == other.hdrCapabilities &&
+      native == other.native &&
+      pictureInPicture == other.pictureInPicture &&
+      output == other.output;
+
+  @override
+  int get hashCode => Object.hash(wid, subtitleWid, rect, hdrCapabilities,
+      native, pictureInPicture, output);
+}
+
+/// Only an existing GPU output switching between the HDR view and its
+/// texture can rely on mpv's own window change and playback refresh.
+bool androidCanSwitchHdrWindow(
+  AndroidSurfaceBinding? previous,
+  AndroidSurfaceBinding next,
+) =>
+    previous != null &&
+    previous.output == 'gpu-next' &&
+    next.output == previous.output &&
+    !previous.pictureInPicture &&
+    !next.pictureInPicture &&
+    previous.native != next.native &&
+    previous.rect != null &&
+    !previous.rect!.isEmpty &&
+    previous.rect == next.rect &&
+    (previous.wid ?? 0) != 0 &&
+    (next.wid ?? 0) != 0 &&
+    previous.wid != next.wid;
 
 /// Dolby Vision P5 and P8 require gpu-next to apply their per-frame RPU mapping.
 /// Keep the configured output for other files and explicit embed outputs.

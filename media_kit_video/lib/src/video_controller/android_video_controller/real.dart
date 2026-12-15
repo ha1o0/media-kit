@@ -86,7 +86,7 @@ class AndroidVideoController extends PlatformVideoController {
   bool _preparingOutput = false;
   int _outputGeneration = 0;
   Completer<void>? _surfaceReady;
-  String? _appliedSurfaceKey;
+  AndroidSurfaceBinding? _appliedSurfaceKey;
   AndroidDolbyGpuRecovery? _dolbyGpuRecovery;
   final _frameGate = AndroidNativeFrameGate();
   StreamSubscription<Duration>? _positionSubscription;
@@ -139,9 +139,15 @@ class AndroidVideoController extends PlatformVideoController {
     );
   }
 
-  String _surfaceKey(String output) => '${wid.value}|'
-      '${output == 'mediacodec_embed' ? _subtitleWid : 0}|'
-      '${rect.value}|$_surfaceHdrCapabilities|$_nativeSurfaceSelected|$output';
+  AndroidSurfaceBinding _surfaceKey(String output) => AndroidSurfaceBinding(
+        wid: wid.value,
+        subtitleWid: output == 'mediacodec_embed' ? _subtitleWid : 0,
+        rect: rect.value,
+        hdrCapabilities: _surfaceHdrCapabilities,
+        native: _nativeSurfaceSelected,
+        pictureInPicture: _pictureInPictureSurface,
+        output: output,
+      );
 
   bool get _requestedSurfaceReady =>
       (wid.value ?? 0) != 0 &&
@@ -532,6 +538,31 @@ class AndroidVideoController extends PlatformVideoController {
               : (_fileVideoOutput ?? configuration.vo!);
       final surfaceKey = _surfaceKey(voValue);
       if (surfaceKey == _appliedSurfaceKey) return;
+      if (androidNativeSurface.value &&
+          androidCanSwitchHdrWindow(_appliedSurfaceKey, surfaceKey) &&
+          await platform.getProperty('seekable',
+                  waitForInitialization: false) ==
+              'yes' &&
+          await platform.getProperty('current-vo',
+                  waitForInitialization: false) ==
+              voValue) {
+        // In the pinned Android mpv, changing wid already reinitializes
+        // the active VO and queues an exact refresh at the current PTS.
+        // Set the destination color capabilities before that single restart.
+        if (stale() || _surfaceKey(voValue) != surfaceKey) return;
+        await setProperties(
+          {
+            'android-hdr-capabilities':
+                surfaceKey.native ? '${surfaceKey.hdrCapabilities}' : '0',
+            'wid': widValue,
+          },
+          asynchronous: true,
+          isCurrent: () => !stale(),
+        );
+        if (!stale()) _appliedSurfaceKey = surfaceKey;
+        return;
+      }
+      if (stale() || _surfaceKey(voValue) != surfaceKey) return;
       _directActive = direct;
       if (!kReleaseMode && direct != wasDirect) {
         debugPrint(direct
