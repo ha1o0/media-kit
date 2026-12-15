@@ -29,6 +29,7 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
     private final VideoOutput output;
     private final DisplayManager displays;
     private boolean available;
+    private int bufferFormat, bufferWidth, bufferHeight;
     private boolean disposed;
     private boolean frameReady;
     private int coverRevealGeneration;
@@ -212,7 +213,15 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
         // sized buffer once so the same Surface doesn't restart mpv twice.
     }
     @Override public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int w, int h) {
-        surfaceGeneration++;
+        // Main-activity PiP changes the layout of a fixed-size video buffer.
+        // Rebinding the same live buffer would restart the VO and seek.
+        if (!available || pictureInPicture || bufferFormat != format
+                || bufferWidth != w || bufferHeight != h) {
+            surfaceGeneration++;
+        }
+        bufferFormat = format;
+        bufferWidth = w;
+        bufferHeight = h;
         available = true;
         changed();
     }
