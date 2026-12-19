@@ -204,6 +204,11 @@ class VideoControllerConfiguration {
   /// Unsupported displays or native libraries retain the SDR texture path.
   final bool androidNativeHdr;
 
+  /// Prefer zero-copy `mediacodec_embed` direct output onto a native
+  /// SurfaceView (including SDR sources) on legacy Android TV devices.
+  /// Falls back to the GPU renderer if the decoder or native option is missing.
+  final bool androidDirectSurface;
+
   /// {@macro video_controller_configuration}
   const VideoControllerConfiguration({
     this.vo,
@@ -218,6 +223,7 @@ class VideoControllerConfiguration {
     this.nativeWindowHandle,
     this.androidAttachSurfaceAfterVideoParameters,
     this.androidNativeHdr = false,
+    this.androidDirectSurface = false,
   });
 
   /// Returns a copy of this class with the given fields replaced by the new values.
@@ -234,10 +240,12 @@ class VideoControllerConfiguration {
     Future<int>? nativeWindowHandle,
     bool? androidAttachSurfaceAfterVideoParameters,
     bool? androidNativeHdr,
+    bool? androidDirectSurface,
   }) =>
       VideoControllerConfiguration(
         vo: vo ?? this.vo,
         androidNativeHdr: androidNativeHdr ?? this.androidNativeHdr,
+        androidDirectSurface: androidDirectSurface ?? this.androidDirectSurface,
         hwdec: hwdec ?? this.hwdec,
         scale: scale ?? this.scale,
         width: width ?? this.width,

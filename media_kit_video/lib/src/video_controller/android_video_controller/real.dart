@@ -239,7 +239,12 @@ class AndroidVideoController extends PlatformVideoController {
   }
 
   Future<void> _beforePropertySet(String property, String value) async {
-    if (_directActive && androidDirectOutputNeedsRenderer(property, value)) {
+    if (_directActive &&
+        androidDirectOutputNeedsRenderer(
+          property,
+          value,
+          allowSdr: configuration.androidDirectSurface,
+        )) {
       await _leaveDirectOutput();
     }
   }
@@ -366,9 +371,12 @@ class AndroidVideoController extends PlatformVideoController {
     }
     _limitSurfaceToDisplay =
         androidTracksHaveHdr(decoded) && androidTracksExceedCopyBudget(decoded);
-    androidNativeSurface.value = _nativeHdrSupported &&
-        !_nativeSurfaceFailed &&
-        androidTracksHaveHdr(decoded);
+    final hasHdrTracks = androidTracksHaveHdr(decoded);
+    androidNativeSurface.value =
+        (_nativeHdrSupported && !_nativeSurfaceFailed && hasHdrTracks) ||
+        (configuration.androidDirectSurface &&
+            _supportsDirectOutput &&
+            !_nativeSurfaceFailed);
     _fileVideoOutput = androidVideoOutputForTracks(configuration.vo!, decoded,
         nativeHdr: _nativeHdrSupported);
     final currentDecoder =
@@ -377,50 +385,86 @@ class AndroidVideoController extends PlatformVideoController {
     // Keep mpv GPU rendering as the default after the sample-library comparison.
     // Native decoder presentation remains opt-in for future device issues,
     // without disabling HDR surfaces, hardware decoding or mpv processing.
-    if (const bool.fromEnvironment('BOTA_ANDROID_DIRECT_OUTPUT',
-            defaultValue: false) &&
+    // Legacy Android TV devices also opt in via `androidDirectSurface` to avoid
+    // mediacodec-copy + GLES texture upload overhead on weak GPUs.
+    final directSurfaceRequested = configuration.androidDirectSurface;
+    if ((directSurfaceRequested ||
+            const bool.fromEnvironment('BOTA_ANDROID_DIRECT_OUTPUT',
+                defaultValue: false)) &&
         _supportsDirectOutput &&
-        _nativeHdrSupported &&
+        (directSurfaceRequested || _nativeHdrSupported) &&
         !_nativeSurfaceFailed &&
         decoded is List) {
       Future<String> value(String key) =>
           platform.getProperty(key, waitForInitialization: false);
       var customProcessing = false;
-      for (final key in [
+      String? customProcessingReason;
+      final processingKeys = [
         'brightness',
         'contrast',
         'saturation',
         'gamma',
         'hue',
-        'sub-hdr-peak',
-        'image-subs-hdr-peak',
-        'secondary-sub-hdr-peak',
-        'secondary-image-subs-hdr-peak'
-      ]) {
+        if (_nativeHdrSupported) ...[
+          'sub-hdr-peak',
+          'image-subs-hdr-peak',
+          'secondary-sub-hdr-peak',
+          'secondary-image-subs-hdr-peak',
+        ],
+      ];
+      for (final key in processingKeys) {
         final configured = await value(key);
         if (configured.isNotEmpty &&
-            androidDirectOutputNeedsRenderer(key, configured)) {
+            androidDirectOutputNeedsRenderer(
+              key,
+              configured,
+              allowSdr: directSurfaceRequested,
+            )) {
           customProcessing = true;
+          customProcessingReason = '$key=$configured';
           break;
         }
       }
       if (!customProcessing &&
           androidDirectOutputEligible(
-              decoder: currentDecoder,
-              tracks: decoded,
-              hdrHint: await value('target-colorspace-hint'),
-              filters: await value('vf'),
-              shaders: await value('glsl-shaders'),
-              deinterlace: await value('deinterlace'))) {
+            decoder: currentDecoder,
+            tracks: decoded,
+            hdrHint: await value('target-colorspace-hint'),
+            filters: await value('vf'),
+            shaders: await value('glsl-shaders'),
+            deinterlace: await value('deinterlace'),
+            allowSdr: directSurfaceRequested,
+          )) {
         final track = decoded
             .cast<Map>()
             .firstWhere((t) => t['type'] == 'video' && t['selected'] == true);
-        final adjusted = <String, Object?>{...track.cast<String, Object?>()};
-        _directAllowed = await _channel.invokeMethod<bool>(
-                'Utils.SupportsNativeVideo', adjusted) ??
-            false;
-        _directTransfer = track['demux-gamma'] == 'hlg' ? 'hlg' : 'pq';
+        if (directSurfaceRequested && !_nativeHdrSupported) {
+          _directAllowed = true;
+          _directTransfer = '';
+        } else {
+          final adjusted = <String, Object?>{...track.cast<String, Object?>()};
+          _directAllowed = await _channel.invokeMethod<bool>(
+                  'Utils.SupportsNativeVideo', adjusted) ??
+              false;
+          _directTransfer = hasHdrTracks
+              ? (track['demux-gamma'] == 'hlg' ? 'hlg' : 'pq')
+              : '';
+        }
+        debugPrint(
+          'AndroidVideoController: directSurface allowed=$_directAllowed '
+          'codec=${track['codec']} size=${track['demux-w']}x${track['demux-h']} '
+          'legacyDirect=$directSurfaceRequested subtitleOption=$_supportsDirectOutput',
+        );
+      } else {
+        debugPrint(
+          'AndroidVideoController: directSurface skipped '
+          'customProcessing=$customProcessing($customProcessingReason) '
+          'decoder=$currentDecoder',
+        );
       }
+    }
+    if (directSurfaceRequested && !_directAllowed && !_nativeHdrSupported) {
+      androidNativeSurface.value = false;
     }
     final decoder = androidHardwareDecoderForTracks(
       currentDecoder,
@@ -487,7 +531,7 @@ class AndroidVideoController extends PlatformVideoController {
       await setProperty('file-local-options/vo', output);
       _appliedSurfaceKey = _surfaceKey(output);
       if (direct) {
-        nativeHdrActive.value = true;
+        nativeHdrActive.value = _directTransfer.isNotEmpty;
         _backdropTransfer = _directTransfer;
       }
     }
@@ -637,7 +681,7 @@ class AndroidVideoController extends PlatformVideoController {
           );
         });
       }
-      if (direct) nativeHdrActive.value = true;
+      if (direct) nativeHdrActive.value = _directTransfer.isNotEmpty;
       if (direct && _backdropTransfer != _directTransfer) {
         _backdropTransfer = _directTransfer;
         if (_backdropConsumers > 0) unawaited(_setBackdropSampling(true));
@@ -794,20 +838,29 @@ class AndroidVideoController extends PlatformVideoController {
 
     // Store the [VideoController] in the [_controllers].
     _controllers[handle] = controller;
-    if (configuration.androidNativeHdr) {
+    if (configuration.androidNativeHdr || configuration.androidDirectSurface) {
       try {
-        final option = await controller.platform.getProperty(
-            'option-info/android-hdr-capabilities',
-            waitForInitialization: false);
-        final caps =
-            await _channel.invokeMethod<int>('Utils.HdrCapabilities') ?? 0;
-        controller._nativeHdrSupported = option.isNotEmpty && caps != 0;
+        if (configuration.androidNativeHdr) {
+          final option = await controller.platform.getProperty(
+              'option-info/android-hdr-capabilities',
+              waitForInitialization: false);
+          final caps =
+              await _channel.invokeMethod<int>('Utils.HdrCapabilities') ?? 0;
+          controller._nativeHdrSupported = option.isNotEmpty && caps != 0;
+        }
         controller._supportsDirectOutput = (await controller.platform
                 .getProperty('option-info/android-subtitle-wid',
                     waitForInitialization: false))
             .isNotEmpty;
+        if (configuration.androidDirectSurface) {
+          debugPrint(
+            'AndroidVideoController: androidDirectSurface enabled, '
+            'supportsDirectOutput=${controller._supportsDirectOutput}, '
+            'nativeHdrSupported=${controller._nativeHdrSupported}',
+          );
+        }
       } catch (_) {
-        // An older plugin or library cannot accept HDR buffers safely.
+        // An older plugin or library cannot accept HDR/direct buffers safely.
       }
     }
 

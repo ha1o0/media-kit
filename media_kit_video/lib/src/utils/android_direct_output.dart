@@ -7,9 +7,10 @@ bool androidDirectOutputEligible({
   required String filters,
   required String shaders,
   required String deinterlace,
+  bool allowSdr = false,
 }) {
   if (!const {'mediacodec', 'mediacodec,mediacodec-copy'}.contains(decoder) ||
-      hdrHint == 'no' ||
+      (!allowSdr && hdrHint == 'no') ||
       !const {'', '[]'}.contains(filters) ||
       !const {'', '[]'}.contains(shaders) ||
       !const {'no', 'false', '0', ''}.contains(deinterlace)) {
@@ -22,11 +23,16 @@ bool androidDirectOutputEligible({
       track['selected'] == true &&
       const {'h264', 'hevc', 'vp9', 'av1'}.contains(track['codec']) &&
       (track['demux-rotate'] == null || track['demux-rotate'] == 0) &&
-      (const {'pq', 'hlg'}.contains(track['demux-gamma']) ||
+      (allowSdr ||
+          const {'pq', 'hlg'}.contains(track['demux-gamma']) ||
           const {5, 8, 10}.contains(track['dolby-vision-profile'])));
 }
 
-bool androidDirectOutputNeedsRenderer(String property, String value) {
+bool androidDirectOutputNeedsRenderer(
+  String property,
+  String value, {
+  bool allowSdr = false,
+}) {
   switch (property) {
     case 'hwdec':
       return !const {'mediacodec', 'mediacodec,mediacodec-copy'}
@@ -37,7 +43,7 @@ bool androidDirectOutputNeedsRenderer(String property, String value) {
     case 'deinterlace':
       return !const {'no', 'false', '0', ''}.contains(value);
     case 'target-colorspace-hint':
-      return value == 'no';
+      return !allowSdr && value == 'no';
     case 'sub-hdr-peak':
     case 'image-subs-hdr-peak':
       return value != 'sdr' && double.tryParse(value) != 203;
