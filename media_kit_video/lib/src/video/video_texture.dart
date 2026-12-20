@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart' show NativePlayer;
 import 'package:media_kit_video/media_kit_video_controls/media_kit_video_controls.dart';
 
 import 'package:media_kit_video/src/subtitle/subtitle_view.dart';
@@ -413,9 +414,24 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
         AppLifecycleState.paused,
         AppLifecycleState.detached,
       ].contains(state)) {
-        if (widget.controller.player.state.playing) {
-          _pauseDueToPauseUponEnteringBackgroundMode = true;
-          widget.controller.player.pause();
+        final player = widget.controller.player;
+        final wasPlaying = player.state.playing;
+        if (wasPlaying || player.state.buffering) {
+          if (wasPlaying) {
+            _pauseDueToPauseUponEnteringBackgroundMode = true;
+          }
+          // Do not wait behind an in-flight open/seek lock when the Activity
+          // moves to the background; libmpv accepts the pause property safely.
+          final platform = player.platform;
+          if (platform is NativePlayer) {
+            unawaited(
+              platform
+                  .pause(synchronized: false)
+                  .catchError((Object _) {}),
+            );
+          } else {
+            unawaited(player.pause().catchError((Object _) {}));
+          }
         }
       } else {
         if (widget.resumeUponEnteringForegroundMode &&

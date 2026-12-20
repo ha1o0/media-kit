@@ -3,6 +3,7 @@
 /// Copyright © 2021 & onwards, Hitesh Kumar Saini <saini123hitesh@gmail.com>.
 /// All rights reserved.
 /// Use of this source code is governed by MIT license that can be found in the LICENSE file.
+import 'dart:async';
 import 'dart:collection';
 import 'dart:ffi';
 
@@ -56,10 +57,14 @@ class InitializerNativeCallable {
     return ctx;
   }
 
+  static const int _maxEventsPerSlice = 64;
+  static const int _maxSliceMilliseconds = 8;
+
   /// Disposes [Pointer<mpv_handle>].
   void dispose(Pointer<generated.mpv_handle> ctx) {
     _locks.remove(ctx.address);
     _eventCallbacks.remove(ctx.address);
+    _scheduledContinuations.remove(ctx.address);
 
     // Clear the wakeup callback in libmpv before closing NativeCallable
     // to prevent libmpv from invoking a deleted callback
@@ -74,9 +79,12 @@ class InitializerNativeCallable {
       // Context has been disposed — ignore callback.
       return;
     }
+    var hasMore = false;
     lock.synchronized(() async {
       // Re-check inside lock: disposal may have occurred while waiting.
       if (!_eventCallbacks.containsKey(ctx.address)) return;
+      final watch = Stopwatch()..start();
+      var processed = 0;
       while (true) {
         final event = mpv.mpv_wait_event(ctx, 0);
         if (event == nullptr) return;
@@ -86,6 +94,23 @@ class InitializerNativeCallable {
           return;
         }
         await _eventCallbacks[ctx.address]?.call(event);
+        processed++;
+        if (processed >= _maxEventsPerSlice ||
+            watch.elapsedMilliseconds >= _maxSliceMilliseconds) {
+          hasMore = true;
+          return;
+        }
+      }
+    }).whenComplete(() {
+      if (hasMore &&
+          _locks.containsKey(ctx.address) &&
+          _scheduledContinuations.add(ctx.address)) {
+        // Yield to the event loop so Flutter can process input, lifecycle,
+        // and frame callbacks between heavy libmpv event bursts.
+        Timer.run(() {
+          _scheduledContinuations.remove(ctx.address);
+          _callback(ctx);
+        });
       }
     });
   }
@@ -93,6 +118,7 @@ class InitializerNativeCallable {
   final _locks = HashMap<int, Lock>();
   final _eventCallbacks = EventCallbackMap();
   final _wakeUpNativeCallables = WakeUpNativeCallableMap();
+  final _scheduledContinuations = HashSet<int>();
 }
 
 typedef WakeUpCallback = Void Function(Pointer<generated.mpv_handle>);
