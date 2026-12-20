@@ -155,17 +155,16 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
             backdrop.dispose();
             nativeViews.clear();
             presentingView = null;
-            try {
-                surfaceProducer.getSurface().release();
-            } catch (Throwable e) {
-                Log.e(TAG, "dispose", e);
-            }
+            // Notify listeners and read producer dimensions before releasing it.
+            // Do not manually release surfaceProducer.getSurface(); SurfaceProducer
+            // owns that Surface, and double-releasing it can segfault FinalizerDaemon
+            // in ConsumerBase::onLastStrongRef on Android 7.x.
+            onSurfaceCleanup();
             try {
                 surfaceProducer.release();
             } catch (Throwable e) {
                 Log.e(TAG, "dispose", e);
             }
-            onSurfaceCleanup();
         }
     }
 
