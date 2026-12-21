@@ -30,6 +30,8 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
     private final DisplayManager displays;
     private boolean available;
     private int bufferFormat, bufferWidth, bufferHeight;
+    private boolean subtitleAvailable;
+    private int subtitleBufferFormat, subtitleBufferWidth, subtitleBufferHeight;
     private boolean disposed;
     private boolean frameReady;
     private int coverRevealGeneration;
@@ -67,7 +69,12 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
         subtitles.getHolder().setFormat(PixelFormat.TRANSLUCENT);
         subtitles.setFocusable(false);
         subtitles.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        container.addView(subtitles, new FrameLayout.LayoutParams(1, 1));
+        // Keep the subtitle overlay aligned with the full player viewport so
+        // aspect-ratio/fit changes never resize or recreate its SurfaceView,
+        // nor crop/stretch rendered subtitles.
+        container.addView(subtitles, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         // Cover the SurfaceView punch-hole with opaque black until mpv renders
         // a frame, so a paused FlutterSurfaceView behind the window cannot show
         // through the video rect before playback begins.
@@ -83,9 +90,10 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
                 FrameLayout.LayoutParams.MATCH_PARENT));
         subtitles.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(@NonNull SurfaceHolder holder) {
-                subtitleGeneration++;
                 // GPU-rendered playback also owns this view. Publish a clear
                 // first buffer so an unused subtitle plane cannot cover it.
+                // Android always follows creation with surfaceChanged; wait for
+                // the sized callback before publishing a subtitle generation.
                 android.graphics.Canvas canvas = null;
                 try {
                     canvas = holder.lockCanvas();
@@ -96,13 +104,24 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
                 } finally {
                     if (canvas != null) holder.unlockCanvasAndPost(canvas);
                 }
-                changed();
             }
             @Override public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int w, int h) {
-                subtitleGeneration++;
+                if (!subtitleAvailable || pictureInPicture
+                        || subtitleBufferFormat != format
+                        || subtitleBufferWidth != w
+                        || subtitleBufferHeight != h) {
+                    subtitleGeneration++;
+                }
+                subtitleBufferFormat = format;
+                subtitleBufferWidth = w;
+                subtitleBufferHeight = h;
+                subtitleAvailable = true;
                 changed();
             }
-            @Override public void surfaceDestroyed(@NonNull SurfaceHolder holder) { changed(); }
+            @Override public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
+                subtitleAvailable = false;
+                changed();
+            }
         });
         container.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> layoutVideo());
         updateLayout(layout);
@@ -200,13 +219,6 @@ final class HdrVideoPlatformView implements PlatformView, SurfaceHolder.Callback
         }
         view.setRotation(rotation);
         view.setScaleX(mirror ? -1 : 1);
-        FrameLayout.LayoutParams subtitleLayout = (FrameLayout.LayoutParams) subtitles.getLayoutParams();
-        if (subtitleLayout.width != vw || subtitleLayout.height != vh
-                || subtitleLayout.leftMargin != left || subtitleLayout.topMargin != top) {
-            subtitles.setLayoutParams(new FrameLayout.LayoutParams(params));
-        }
-        subtitles.setRotation(rotation);
-        subtitles.setScaleX(mirror ? -1 : 1);
     }
     @Override public void surfaceCreated(@NonNull SurfaceHolder holder) {
         // Android always follows creation with surfaceChanged. Publish the

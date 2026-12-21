@@ -244,6 +244,7 @@ class AndroidVideoController extends PlatformVideoController {
           property,
           value,
           allowSdr: configuration.androidDirectSurface,
+          hdrActive: _nativeHdrSupported && _directTransfer.isNotEmpty,
         )) {
       await _leaveDirectOutput();
     }
@@ -399,13 +400,14 @@ class AndroidVideoController extends PlatformVideoController {
           platform.getProperty(key, waitForInitialization: false);
       var customProcessing = false;
       String? customProcessingReason;
+      final hdrOutputActive = _nativeHdrSupported && hasHdrTracks;
       final processingKeys = [
         'brightness',
         'contrast',
         'saturation',
         'gamma',
         'hue',
-        if (_nativeHdrSupported) ...[
+        if (hdrOutputActive) ...[
           'sub-hdr-peak',
           'image-subs-hdr-peak',
           'secondary-sub-hdr-peak',
@@ -419,6 +421,7 @@ class AndroidVideoController extends PlatformVideoController {
               key,
               configured,
               allowSdr: directSurfaceRequested,
+              hdrActive: hdrOutputActive,
             )) {
           customProcessing = true;
           customProcessingReason = '$key=$configured';

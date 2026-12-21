@@ -32,6 +32,7 @@ bool androidDirectOutputNeedsRenderer(
   String property,
   String value, {
   bool allowSdr = false,
+  bool hdrActive = true,
 }) {
   switch (property) {
     case 'hwdec':
@@ -46,10 +47,11 @@ bool androidDirectOutputNeedsRenderer(
       return !allowSdr && value == 'no';
     case 'sub-hdr-peak':
     case 'image-subs-hdr-peak':
-      return value != 'sdr' && double.tryParse(value) != 203;
+      return hdrActive && value != 'sdr' && double.tryParse(value) != 203;
     case 'secondary-sub-hdr-peak':
     case 'secondary-image-subs-hdr-peak':
-      return value != 'shared' &&
+      return hdrActive &&
+          value != 'shared' &&
           value != 'sdr' &&
           double.tryParse(value) != 203;
     case 'brightness':
