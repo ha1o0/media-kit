@@ -111,10 +111,10 @@ task downloadDependencies(type: Exec) {
 
         // Download all *.jar dependencies & verify their SHA-256 checksums.
         def filesToDownload = [
-            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.11/default-arm64-v8a.jar", "sha256": "bb9ce5bda5fa9ddaae92c2642135dc88e5fd76f944d37443b8bc6ee477cfa89e", "destination": file("$buildDir/v1.0.0-android.zcopy.11/default-arm64-v8a.jar")],
-            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.11/default-armeabi-v7a.jar", "sha256": "c96402bb8ea45be7d685204cad6093b60df39bd4b3498bca424f2051f0ab2242", "destination": file("$buildDir/v1.0.0-android.zcopy.11/default-armeabi-v7a.jar")],
-            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.11/default-x86.jar", "sha256": "bdc00e4dd756f4ecdaec56d0b3bbfb355a3e47d421cc296a72e8ca202b9428f0", "destination": file("$buildDir/v1.0.0-android.zcopy.11/default-x86.jar")],
-            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.11/default-x86_64.jar", "sha256": "512a76ca243c4b4f6c947304ed0a759909c7ecdb7e76f8e62ae76899e00f00dd", "destination": file("$buildDir/v1.0.0-android.zcopy.11/default-x86_64.jar")]
+            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.13/default-arm64-v8a.jar", "sha256": "0bf0a064b8b46085393635cebe86a8a54350ac49793cd4f6e58816c4be2a5897", "destination": file("$buildDir/v1.0.0-android.zcopy.13/default-arm64-v8a.jar")],
+            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.13/default-armeabi-v7a.jar", "sha256": "e8dca956790b5f8efb16658dc8228c4612eb5521d774be64cbf337ada3539783", "destination": file("$buildDir/v1.0.0-android.zcopy.13/default-armeabi-v7a.jar")],
+            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.13/default-x86.jar", "sha256": "697def8c595eba408d55f4d00b87f94157a061f19a79b8bc8d231f4969f854b2", "destination": file("$buildDir/v1.0.0-android.zcopy.13/default-x86.jar")],
+            ["url": "https://github.com/ha1o0/libmpv-android-video-build/releases/download/v1.0.0-android.zcopy.13/default-x86_64.jar", "sha256": "e4c2259c9584e81f99e81ff2aa364ffd245a048214d854d7b96b2c769db68a94", "destination": file("$buildDir/v1.0.0-android.zcopy.13/default-x86_64.jar")]
         ]
 
         filesToDownload.each { fileInfo ->
