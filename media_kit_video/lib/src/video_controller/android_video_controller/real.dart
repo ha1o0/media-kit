@@ -177,6 +177,13 @@ class AndroidVideoController extends PlatformVideoController {
   Future<void> _leaveDirectOutput() async {
     if (!_directActive || _closing || _disposed) return;
     _directAllowed = false;
+    if (configuration.androidDirectSurface && !_nativeHdrSupported) {
+      androidNativeSurface.value = false;
+      // Wait for AndroidNativeVideo unmount -> onTextureUpdate to switch wid
+      // to the Flutter Texture surface instead of binding vo=gpu onto the
+      // outgoing native SurfaceView.
+      if (_nativeSurfaceSelected) return;
+    }
     await widListener();
   }
 

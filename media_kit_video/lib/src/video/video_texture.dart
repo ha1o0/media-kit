@@ -741,7 +741,13 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
         return ValueListenableBuilder<bool>(
           valueListenable: controller.androidNativeSurface,
           builder: (context, native, _) {
-            if (!native) return texture;
+            // SurfaceView overlays ignore View.setRotation/setScaleX on Android
+            // hardware compositors (e.g. Android 7.x TV boxes), so fall back to
+            // the Flutter Texture path where _VisualTransform rotates/mirrors.
+            final needsVisualTransform =
+                ((parameters.visualRotation % 360) + 360) % 360 != 0 ||
+                parameters.visualMirror;
+            if (!native || needsVisualTransform) return texture;
             return ValueListenableBuilder<int?>(
               valueListenable: controller.id,
               builder: (context, id, _) => ValueListenableBuilder<Rect?>(
