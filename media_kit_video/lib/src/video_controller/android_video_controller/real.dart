@@ -79,6 +79,7 @@ class AndroidVideoController extends PlatformVideoController {
   bool _closing = false;
   bool _supportsDirectOutput = false;
   bool _directAllowed = false;
+  bool _directSourceIsHdr = false;
   bool _directActive = false;
   int _subtitleWid = 0;
   String _directTransfer = '';
@@ -160,6 +161,7 @@ class AndroidVideoController extends PlatformVideoController {
     if (_disposed || _closing) return;
     _closing = true;
     _directAllowed = false;
+    _directSourceIsHdr = false;
     _backdropDecodeGeneration++;
     final handle = await player.handle;
     if (_disposed) return;
@@ -177,6 +179,7 @@ class AndroidVideoController extends PlatformVideoController {
   Future<void> _leaveDirectOutput() async {
     if (!_directActive || _closing || _disposed) return;
     _directAllowed = false;
+    _directSourceIsHdr = false;
     if (configuration.androidDirectSurface && !_nativeHdrSupported) {
       androidNativeSurface.value = false;
       // Wait for AndroidNativeVideo unmount -> onTextureUpdate to switch wid
@@ -252,6 +255,7 @@ class AndroidVideoController extends PlatformVideoController {
           value,
           allowSdr: configuration.androidDirectSurface,
           hdrActive: _nativeHdrSupported && _directTransfer.isNotEmpty,
+          sourceIsHdr: _directSourceIsHdr,
         )) {
       await _leaveDirectOutput();
     }
@@ -365,6 +369,7 @@ class AndroidVideoController extends PlatformVideoController {
   Future<void> _configureBeforeDecode() async {
     _directActive = false;
     _directAllowed = false;
+    _directSourceIsHdr = false;
     _dolbyGpuRecovery = null;
     final tracks =
         await platform.getProperty('track-list', waitForInitialization: false);
@@ -380,6 +385,7 @@ class AndroidVideoController extends PlatformVideoController {
     _limitSurfaceToDisplay =
         androidTracksHaveHdr(decoded) && androidTracksExceedCopyBudget(decoded);
     final hasHdrTracks = androidTracksHaveHdr(decoded);
+    _directSourceIsHdr = hasHdrTracks;
     androidNativeSurface.value =
         (_nativeHdrSupported && !_nativeSurfaceFailed && hasHdrTracks) ||
         (configuration.androidDirectSurface &&
@@ -444,6 +450,8 @@ class AndroidVideoController extends PlatformVideoController {
             shaders: await value('glsl-shaders'),
             deinterlace: await value('deinterlace'),
             allowSdr: directSurfaceRequested,
+            forceSdrToneMap:
+                await value('user-data/floe-sdr-tone-map') == 'yes',
           )) {
         final track = decoded
             .cast<Map>()
@@ -556,6 +564,7 @@ class AndroidVideoController extends PlatformVideoController {
     _frameGate.resetForMedia();
     _notifyNativeFrameReady(false);
     _directAllowed = false;
+    _directSourceIsHdr = false;
     _directActive = false;
     _fileVideoOutput = null;
     _limitSurfaceToDisplay = false;

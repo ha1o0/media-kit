@@ -8,6 +8,7 @@ bool androidDirectOutputEligible({
   required String shaders,
   required String deinterlace,
   bool allowSdr = false,
+  bool forceSdrToneMap = false,
 }) {
   if (!const {'mediacodec', 'mediacodec,mediacodec-copy'}.contains(decoder) ||
       (!allowSdr && hdrHint == 'no') ||
@@ -17,6 +18,17 @@ bool androidDirectOutputEligible({
     return false;
   }
   if (tracks is! List) return false;
+  final selectedHdr = tracks.any((track) =>
+      track is Map &&
+      track['type'] == 'video' &&
+      track['selected'] == true &&
+      (const {'pq', 'hlg'}.contains(track['demux-gamma']) ||
+          const {5, 7, 8, 10, 20}.contains(track['dolby-vision-profile'])));
+  // When an SDR-only legacy device explicitly chooses "map to SDR", route
+  // HDR/Dolby sources through mpv's GPU pipeline so tone mapping executes.
+  if (allowSdr && selectedHdr && forceSdrToneMap) {
+    return false;
+  }
   return tracks.any((track) =>
       track is Map &&
       track['type'] == 'video' &&
@@ -33,6 +45,7 @@ bool androidDirectOutputNeedsRenderer(
   String value, {
   bool allowSdr = false,
   bool hdrActive = true,
+  bool sourceIsHdr = false,
 }) {
   switch (property) {
     case 'hwdec':
@@ -45,6 +58,8 @@ bool androidDirectOutputNeedsRenderer(
       return !const {'no', 'false', '0', ''}.contains(value);
     case 'target-colorspace-hint':
       return !allowSdr && value == 'no';
+    case 'user-data/floe-sdr-tone-map':
+      return allowSdr && !hdrActive && sourceIsHdr && value == 'yes';
     case 'sub-hdr-peak':
     case 'image-subs-hdr-peak':
       return hdrActive && value != 'sdr' && double.tryParse(value) != 203;
