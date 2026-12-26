@@ -81,6 +81,13 @@ public class VideoOutput: NSObject {
     private var hdrPlatformViewOrder: [ObjectIdentifier] = []
     private weak var presentingHdrView: HDRMetalVideoPlatformView?
     private var hdrFrame: (pixel: CVPixelBuffer, colorSpace: Int32, minLuminance: Float, maxLuminance: Float)?
+    #if os(tvOS)
+      private var hdrFrameRefreshRate: Float = 0
+      private var hdrFrameUsesSampleLayer = false
+      private var dolbyFrameRefreshRate: Float = 0
+      private var tvosHdrSampleLayerRejected = false
+      private var tvosHdrSampleLayerSource: String?
+    #endif
     /// Decoded Dolby Vision frame and libmpv's OSD/subtitle overlay, while the
     /// system compositor presents the video (`iosurface-hdr+dovi`).
     private var dolbyFrame: (video: CVPixelBuffer, overlay: CVPixelBuffer)?
@@ -280,13 +287,19 @@ public class VideoOutput: NSObject {
   }
 
   private var usesHdrSurface: Bool {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       return renderBackend == "iosurface-hdr" || usesDolbyVisionPassthrough
-    #elseif os(tvOS)
-      if #available(tvOS 26.0, *) {
-        return renderBackend == "iosurface-hdr" || usesDolbyVisionPassthrough
-      }
-      return usesDolbyVisionPassthrough
+    #else
+      return false
+    #endif
+  }
+
+  /// On tvOS 15+, HDR10/HLG composited frames are presented through
+  /// AVSampleBufferDisplayLayer so Apple TV can match dynamic range and
+  /// refresh rate via AVDisplayManager without requiring CAMetalLayer EDR.
+  private var supportsTvSampleBufferHdrLayer: Bool {
+    #if os(tvOS)
+      return usesHdrSurface && !tvosHdrSampleLayerRejected
     #else
       return false
     #endif
@@ -338,6 +351,10 @@ public class VideoOutput: NSObject {
       let mode: String
       if dolbyFrame != nil, eligible, dolby?["status"] as? Int == 1,
         (dolby?["rpuBytes"] as? Int ?? 0) > 0 { mode = "native-dolby-vision" }
+      else if lastInlineHdrActive, eligible, dolby?["hdrDirect"] as? Bool == true,
+        dolby?["status"] as? Int == 1, dolby?["hdrColorSpace"] as? Int32 == 1 { mode = "hdr10-sample-layer" }
+      else if lastInlineHdrActive, eligible, dolby?["hdrDirect"] as? Bool == true,
+        dolby?["status"] as? Int == 1, dolby?["hdrColorSpace"] as? Int32 == 2 { mode = "hlg-sample-layer" }
       else if lastInlineHdrActive, eligible, display["hasFrame"] as? Bool == true,
         display["wantsEDR"] as? Bool == true, color == 1 { mode = "hdr10-edr" }
       else if lastInlineHdrActive, eligible, display["hasFrame"] as? Bool == true,
@@ -432,6 +449,31 @@ public class VideoOutput: NSObject {
           self._updateCallback()
         }
       }
+      #if os(tvOS)
+        view.surfaceView.onHdrSampleLayerFailure = { [weak self] reason in
+          guard let self = self else { return }
+          self.hdrFrameUsesSampleLayer = false
+          for candidate in self.hdrPlatformViews.allObjects { candidate.surfaceView.endDolbyVision() }
+          self.worker.enqueue { [weak self] in
+            guard let self = self, !self.disposed, !self.tvosHdrSampleLayerRejected else { return }
+            NSLog("VideoOutput: rebuilding tvOS renderer as SDR tone-map after sample layer rejection: %@", reason)
+            self.tvosHdrSampleLayerRejected = true
+            self.tvosHdrSampleLayerSource = self.playbackSource()
+            let videoId = self.stringProperty("vid")
+            var paused: Int32 = 0
+            _ = mpv_get_property(self.handle, "pause", MPV_FORMAT_FLAG, &paused)
+            self.releasePictureInPictureRenderContext?()
+            self.texture = nil
+            self.currentSize = .zero
+            self.createTexture(hardware: self.enableHardwareAcceleration)
+            if let videoId = videoId, videoId != "no" {
+              _ = mpv_set_property_string(self.handle, "vid", videoId)
+            }
+            _ = mpv_set_property(self.handle, "pause", MPV_FORMAT_FLAG, &paused)
+            self._updateCallback()
+          }
+        }
+      #endif
       view.onDispose = { [weak self] in
         self?.hdrPlatformViewOrder.removeAll { $0 == identity }
         self?.displayHdrFrame()
@@ -455,10 +497,21 @@ public class VideoOutput: NSObject {
       for view in views { view.surfaceView.setPresentationEnabled(view === selected) }
       guard let view = selected else { return }
       if let frame = dolbyFrame {
-        view.surfaceView.displayDolbyVision(video: frame.video, overlay: frame.overlay)
+        #if os(tvOS)
+          view.surfaceView.displayDolbyVision(video: frame.video, overlay: frame.overlay,
+            refreshRate: dolbyFrameRefreshRate)
+        #else
+          view.surfaceView.displayDolbyVision(video: frame.video, overlay: frame.overlay)
+        #endif
       } else if let frame = hdrFrame {
-        view.surfaceView.display(frame.pixel, colorSpace: frame.colorSpace,
-          minLuminance: frame.minLuminance, maxLuminance: frame.maxLuminance)
+        #if os(tvOS)
+          view.surfaceView.display(frame.pixel, colorSpace: frame.colorSpace,
+            minLuminance: frame.minLuminance, maxLuminance: frame.maxLuminance,
+            refreshRate: hdrFrameRefreshRate, useSampleBufferForHdr: hdrFrameUsesSampleLayer)
+        #else
+          view.surfaceView.display(frame.pixel, colorSpace: frame.colorSpace,
+            minLuminance: frame.minLuminance, maxLuminance: frame.maxLuminance)
+        #endif
       } else {
         view.surfaceView.endDolbyVision()
       }
@@ -475,11 +528,14 @@ public class VideoOutput: NSObject {
     #if os(iOS) || os(tvOS)
       let wantsIosSurface = renderBackend == "iosurface" ||
         renderBackend == "iosurface+decoded-pip" || usesHdrSurface
+      let enableHdrOutput = supportsMetalHdrLayer || supportsTvSampleBufferHdrLayer
       if requestedHardwareAcceleration, wantsIosSurface,
-        let metal = TextureIOSurface(handle: handle, hdrOutput: supportsMetalHdrLayer, updateCallback: { [weak self] in
+        let metal = TextureIOSurface(handle: handle, hdrOutput: enableHdrOutput, updateCallback: { [weak self] in
           self?.updateCallback()
         }) {
-        NSLog("VideoOutput: using gpu-next / Vulkan / MoltenVK IOSurface%@", supportsMetalHdrLayer ? " with EDR" : "")
+        NSLog("VideoOutput: using gpu-next / Vulkan / MoltenVK IOSurface%@",
+              supportsTvSampleBufferHdrLayer ? " with tvOS HDR sample layer"
+              : supportsMetalHdrLayer ? " with EDR" : "")
         metal.potentialHdrHeadroom = potentialHdrHeadroom
         hasUsedIosSurface = true
         releasePictureInPictureRenderContext = { [weak metal] in metal?.releaseRenderContext() }
@@ -898,6 +954,27 @@ public class VideoOutput: NSObject {
       "\(stringProperty("path") ?? "")|\(stringProperty("vid") ?? "")"
     }
 
+    #if os(tvOS)
+      private func mediaRefreshRate() -> Float {
+        for property in ["container-fps", "estimated-vf-fps"] {
+          var fps = 0.0
+          if mpv_get_property(handle, property, MPV_FORMAT_DOUBLE, &fps) >= 0,
+            fps.isFinite, fps >= 1, fps <= 240 {
+            return Float(fps)
+          }
+        }
+        return 0
+      }
+
+      private func resetTvosHdrSampleLayerIfSourceChanged() {
+        let source = playbackSource()
+        if let rejectedSource = tvosHdrSampleLayerSource, rejectedSource != source {
+          tvosHdrSampleLayerSource = nil
+          tvosHdrSampleLayerRejected = false
+        }
+      }
+    #endif
+
     private func dolbyVisionNeedsPictureProcessing() -> Bool {
       for property in ["brightness", "contrast", "gamma", "hue", "saturation",
                        "video-zoom", "video-pan-x", "video-pan-y", "video-align-x",
@@ -1048,6 +1125,9 @@ public class VideoOutput: NSObject {
                                         source: String, description: [String: Any]) {
       guard displayedSize != .zero else { return }
       let size = displayedSize
+      #if os(tvOS)
+        let refreshRate = mediaRefreshRate()
+      #endif
       DispatchQueue.main.sync { [weak self] in
         guard let self = self, !self.disposed, self.textureId >= 0,
           UIApplication.shared.applicationState == .active else { return }
@@ -1060,6 +1140,9 @@ public class VideoOutput: NSObject {
         self.dolbyFrame = frame
         self.dolbyFrameSource = source
         self.dolbyFrameDescription = description
+        #if os(tvOS)
+          self.dolbyFrameRefreshRate = refreshRate
+        #endif
         self.displayHdrFrame()
       }
     }
@@ -1070,7 +1153,14 @@ public class VideoOutput: NSObject {
       let colorSpace = (texture as? TextureIOSurface)?.currentColorSpace ?? 0
       let minimum = (texture as? TextureIOSurface)?.hdrMinLuminance ?? 0.0001
       let peak = (texture as? TextureIOSurface)?.hdrMaxLuminance ?? 1000
-      let hdrActive = supportsMetalHdrLayer && colorSpace != 0
+      #if os(tvOS)
+        resetTvosHdrSampleLayerIfSourceChanged()
+        let useSampleLayer = supportsTvSampleBufferHdrLayer
+        let refreshRate = colorSpace != 0 ? mediaRefreshRate() : 0
+      #else
+        let useSampleLayer = false
+      #endif
+      let hdrActive = (supportsMetalHdrLayer || useSampleLayer) && colorSpace != 0
       let frame = hdrActive ? inlineTexture.latestFrame : nil
       DispatchQueue.main.sync { [weak self] in
         guard let self = self, !self.disposed, self.textureId >= 0,
@@ -1086,10 +1176,18 @@ public class VideoOutput: NSObject {
         if hdrActive {
           if let frame = frame {
             self.hdrFrame = (frame, colorSpace, minimum, peak)
+            #if os(tvOS)
+              self.hdrFrameRefreshRate = refreshRate
+              self.hdrFrameUsesSampleLayer = useSampleLayer
+            #endif
             self.displayHdrFrame()
           }
         } else {
           self.hdrFrame = nil
+          #if os(tvOS)
+            self.hdrFrameRefreshRate = 0
+            self.hdrFrameUsesSampleLayer = false
+          #endif
           if leftDolbyVision { self.displayHdrFrame() }
           self.registry.textureFrameAvailable(self.textureId)
         }

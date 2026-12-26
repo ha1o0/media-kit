@@ -1,4 +1,7 @@
 import AVFoundation
+#if os(tvOS)
+  import AVKit
+#endif
 import CoreMedia
 import CoreVideo
 import IOSurface
@@ -32,6 +35,13 @@ final class DolbyVisionPassthroughView: UIView {
   // and keep at most the latest overlay waiting.
   private let overlayQueue = DispatchQueue(label: "media_kit_video.dovi-overlay", qos: .userInteractive)
   private let pendingOverlay = LatestPictureInPictureFrame<CVPixelBuffer>()
+  #if os(tvOS)
+    private let displayCriteria = TVDisplayCriteriaController()
+    private var presentingCompositedHdr = false
+    private var lastHdrColorSpace: Int32 = 0
+    private var lastRefreshRate: Float = 0
+    var onHdrFailure: ((String) -> Void)?
+  #endif
 
   override init(frame: CGRect) {
     device = MTLCreateSystemDefaultDevice()
@@ -76,34 +86,172 @@ final class DolbyVisionPassthroughView: UIView {
     CATransaction.commit()
   }
 
+  private var isLayerFailed: Bool {
+    #if os(tvOS)
+      if #available(tvOS 18.0, *) {
+        return videoLayer.sampleBufferRenderer.status == .failed ||
+          videoLayer.sampleBufferRenderer.requiresFlushToResumeDecoding
+      }
+    #endif
+    return videoLayer.status == .failed || videoLayer.requiresFlushToResumeDecoding
+  }
+
+  private var layerErrorDescription: String {
+    #if os(tvOS)
+      if #available(tvOS 18.0, *) {
+        return String(describing: videoLayer.sampleBufferRenderer.error)
+      }
+    #endif
+    return String(describing: videoLayer.error)
+  }
+
+  private func enqueueSample(_ sample: CMSampleBuffer) {
+    #if os(tvOS)
+      if #available(tvOS 18.0, *) {
+        videoLayer.sampleBufferRenderer.enqueue(sample)
+        return
+      }
+    #endif
+    videoLayer.enqueue(sample)
+  }
+
+  private func flushLayerRemovingImage() {
+    #if os(tvOS)
+      if #available(tvOS 18.0, *) {
+        videoLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        return
+      }
+    #endif
+    videoLayer.flushAndRemoveImage()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    #if os(tvOS)
+      if window == nil {
+        displayCriteria.reset()
+      } else if !isHidden, let description = formatDescription, lastRefreshRate > 0 {
+        displayCriteria.apply(to: window, formatDescription: description, refreshRate: lastRefreshRate)
+      }
+    #endif
+  }
+
   /// Must be called on the main thread.
   @discardableResult
-  func display(video: CVPixelBuffer, overlay: CVPixelBuffer?) -> Bool {
+  func display(video: CVPixelBuffer, overlay: CVPixelBuffer?, refreshRate: Float = 0) -> Bool {
     guard !rejected else { return false }
-    if videoLayer.status == .failed || videoLayer.requiresFlushToResumeDecoding {
-      reject(String(describing: videoLayer.error))
+    if isLayerFailed {
+      reject(layerErrorDescription)
       return false
     }
+    #if os(tvOS)
+      if presentingCompositedHdr {
+        presentingCompositedHdr = false
+        lastHdrColorSpace = 0
+        formatDescription = nil
+        lastVideo = nil
+      }
+      if overlayLayer.isHidden { overlayLayer.isHidden = false }
+      lastRefreshRate = refreshRate
+    #endif
     // A paused redraw hands the same decoded frame again.
     if video !== lastVideo {
       guard let sample = makeSample(video) else {
         reject("could not create the Dolby Vision sample buffer")
         return false
       }
-      videoLayer.enqueue(sample)
+      enqueueSample(sample)
       lastVideo = video
       enqueuedFrames += 1
     }
+    #if os(tvOS)
+      displayCriteria.apply(to: window, formatDescription: formatDescription, refreshRate: refreshRate)
+    #endif
     if let overlay = overlay { schedule(overlay) }
     return true
   }
 
+  #if os(tvOS)
+    /// Presents a libmpv-composited 10-bit PQ/HLG frame directly through
+    /// AVSampleBufferDisplayLayer on tvOS (supports tvOS 15+ without requiring
+    /// CAMetalLayer.wantsExtendedDynamicRangeContent).
+    @discardableResult
+    func displayCompositedHdr(pixel: CVPixelBuffer, colorSpace: Int32, refreshRate: Float) -> Bool {
+      guard !rejected else { return false }
+      if isLayerFailed {
+        rejectHdr(layerErrorDescription)
+        return false
+      }
+      guard let kind = PictureInPictureColorTags.kind(colorSpace: colorSpace),
+        let surface = CVPixelBufferGetIOSurface(pixel)?.takeUnretainedValue() else {
+        rejectHdr("composited HDR frame lacks an IOSurface or valid color space")
+        return false
+      }
+      if !presentingCompositedHdr || lastHdrColorSpace != colorSpace {
+        presentingCompositedHdr = true
+        lastHdrColorSpace = colorSpace
+        formatDescription = nil
+        lastVideo = nil
+      }
+      overlayLayer.isHidden = true
+      pendingOverlay.discard()
+      lastRefreshRate = refreshRate
+      if pixel !== lastVideo {
+        var wrappedOut: Unmanaged<CVPixelBuffer>?
+        guard CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, nil, &wrappedOut) == kCVReturnSuccess,
+          let wrapped = wrappedOut?.takeRetainedValue() else {
+          rejectHdr("could not wrap composited HDR IOSurface")
+          return false
+        }
+        CVBufferSetAttachment(wrapped, DolbyVisionFrame.decoderOwnerAttachmentKey, pixel, .shouldNotPropagate)
+        HDRPictureInPictureTags.apply(wrapped, kind: kind, yuv: false)
+        let transfer = kind == .pq
+          ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+          : kCVImageBufferTransferFunction_ITU_R_2100_HLG
+        IOSurfaceSetValue(surface, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020)
+        IOSurfaceSetValue(surface, kCVImageBufferTransferFunctionKey, transfer)
+        guard let sample = makeSample(wrapped) else {
+          rejectHdr("could not create HDR sample buffer")
+          return false
+        }
+        enqueueSample(sample)
+        lastVideo = pixel
+        enqueuedFrames += 1
+      }
+      displayCriteria.apply(to: window, formatDescription: formatDescription, refreshRate: refreshRate)
+      return true
+    }
+
+    private func rejectHdr(_ reason: String) {
+      guard !rejected else { return }
+      rejected = true
+      failures += 1
+      pendingOverlay.discard()
+      flushLayerRemovingImage()
+      displayCriteria.reset()
+      lastVideo = nil
+      presentingCompositedHdr = false
+      lastHdrColorSpace = 0
+      NSLog("DolbyVisionPassthroughView: falling back from tvOS HDR sample layer: %@", reason)
+      onHdrFailure?(reason)
+    }
+  #endif
+
   private func reject(_ reason: String) {
+    #if os(tvOS)
+      if presentingCompositedHdr {
+        rejectHdr(reason)
+        return
+      }
+    #endif
     guard !rejected else { return }
     rejected = true
     failures += 1
     pendingOverlay.discard()
-    videoLayer.flushAndRemoveImage()
+    flushLayerRemovingImage()
+    #if os(tvOS)
+      displayCriteria.reset()
+    #endif
     lastVideo = nil
     NSLog("DolbyVisionPassthroughView: falling back to mpv: %@", reason)
     onFailure?(reason)
@@ -130,7 +278,14 @@ final class DolbyVisionPassthroughView: UIView {
   /// Drops the retained image, e.g. when the source is no longer Dolby Vision.
   func clear() {
     pendingOverlay.discard()
-    videoLayer.flushAndRemoveImage()
+    flushLayerRemovingImage()
+    #if os(tvOS)
+      displayCriteria.reset()
+      presentingCompositedHdr = false
+      lastHdrColorSpace = 0
+      lastRefreshRate = 0
+      overlayLayer.isHidden = false
+    #endif
     lastVideo = nil
     formatDescription = nil
     rejected = false
@@ -188,11 +343,21 @@ final class DolbyVisionPassthroughView: UIView {
   }
 
   func stats() -> [String: Any] {
-    ["enqueued": enqueuedFrames, "failures": failures,
+    var result: [String: Any] = ["enqueued": enqueuedFrames, "failures": failures,
      "status": videoLayer.status.rawValue,
      "error": videoLayer.error.map { String(describing: $0) } ?? NSNull(),
      "rpuBytes": lastVideo.map { DolbyVisionFrame.describe($0)["rpuBytes"] ?? 0 } ?? 0,
      "transfer": lastVideo.map { DolbyVisionFrame.describe($0)["transfer"] ?? "absent" } ?? "absent",
      "overlaySize": String(describing: overlaySize)]
+    #if os(tvOS)
+      if #available(tvOS 18.0, *) {
+        result["status"] = videoLayer.sampleBufferRenderer.status.rawValue
+        result["error"] = videoLayer.sampleBufferRenderer.error.map { String(describing: $0) } ?? NSNull()
+      }
+      result["hdrDirect"] = presentingCompositedHdr
+      result["hdrColorSpace"] = lastHdrColorSpace
+      result["displayCriteria"] = displayCriteria.stats(for: window)
+    #endif
+    return result
   }
 }

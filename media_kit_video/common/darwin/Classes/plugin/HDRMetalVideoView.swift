@@ -29,6 +29,9 @@ final class HDRMetalSurfaceView: UIView {
   private var gpuTimes: [Double] = []
   var onPresentationEligibilityChanged: (() -> Void)?
   var onDolbyVisionFailure: ((String) -> Void)?
+  #if os(tvOS)
+    var onHdrSampleLayerFailure: ((String) -> Void)?
+  #endif
   private var lastPresentationEligibility = false
   private var presentationEnabled = false
   private var dolbyVisionView: DolbyVisionPassthroughView?
@@ -154,8 +157,40 @@ final class HDRMetalSurfaceView: UIView {
     drawFrame()
   }
 
+  private func ensureSampleLayerView() -> DolbyVisionPassthroughView {
+    if let existing = dolbyVisionView { return existing }
+    let view = DolbyVisionPassthroughView(frame: bounds)
+    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.isHidden = true
+    view.onFailure = { [weak self] reason in self?.onDolbyVisionFailure?(reason) }
+    #if os(tvOS)
+      view.onHdrFailure = { [weak self] reason in self?.onHdrSampleLayerFailure?(reason) }
+    #endif
+    addSubview(view)
+    dolbyVisionView = view
+    return view
+  }
+
   func display(_ pixelBuffer: CVPixelBuffer, colorSpace: Int32,
-               minLuminance: Float, maxLuminance: Float) {
+               minLuminance: Float, maxLuminance: Float,
+               refreshRate: Float = 0, useSampleBufferForHdr: Bool = false) {
+    #if os(tvOS)
+      if useSampleBufferForHdr, colorSpace != 0 {
+        guard presentationEnabled, isEligibleForPresentation,
+          UIApplication.shared.applicationState == .active else { return }
+        let view = ensureSampleLayerView()
+        if view.isHidden {
+          presentationActivity.isActive = false
+          pendingFrame.discard()
+          currentFrame = nil
+          view.frame = bounds
+          view.isHidden = false
+          NSLog("HDRMetalSurfaceView: presenting tvOS HDR%d via AVSampleBufferDisplayLayer", colorSpace)
+        }
+        view.displayCompositedHdr(pixel: pixelBuffer, colorSpace: colorSpace, refreshRate: refreshRate)
+        return
+      }
+    #endif
     endDolbyVision()
     currentFrame = (pixelBuffer, colorSpace, minLuminance, maxLuminance)
     drawFrame()
@@ -163,20 +198,10 @@ final class HDRMetalSurfaceView: UIView {
 
   /// Present a VideoToolbox frame carrying Dolby Vision metadata through the
   /// system compositor, with libmpv's OSD/subtitle overlay above it.
-  func displayDolbyVision(video: CVPixelBuffer, overlay: CVPixelBuffer?) {
+  func displayDolbyVision(video: CVPixelBuffer, overlay: CVPixelBuffer?, refreshRate: Float = 0) {
     guard presentationEnabled, isEligibleForPresentation,
       UIApplication.shared.applicationState == .active else { return }
-    let view: DolbyVisionPassthroughView
-    if let existing = dolbyVisionView {
-      view = existing
-    } else {
-      view = DolbyVisionPassthroughView(frame: bounds)
-      view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      view.isHidden = true
-      view.onFailure = { [weak self] reason in self?.onDolbyVisionFailure?(reason) }
-      addSubview(view)
-      dolbyVisionView = view
-    }
+    let view = ensureSampleLayerView()
     if view.isHidden {
       // The opaque view covers the EDR layer; stop presenting into it.
       presentationActivity.isActive = false
@@ -186,7 +211,7 @@ final class HDRMetalSurfaceView: UIView {
       view.isHidden = false
       NSLog("HDRMetalSurfaceView: presenting native Dolby Vision")
     }
-    view.display(video: video, overlay: overlay)
+    view.display(video: video, overlay: overlay, refreshRate: refreshRate)
   }
 
   func endDolbyVision() {
