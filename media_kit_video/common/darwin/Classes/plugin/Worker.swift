@@ -37,7 +37,7 @@ class Worker {
       }
 
       let job = getFirstJob()
-      #if os(iOS)
+      #if os(iOS) || os(tvOS)
         autoreleasepool { job() }
       #else
         job()

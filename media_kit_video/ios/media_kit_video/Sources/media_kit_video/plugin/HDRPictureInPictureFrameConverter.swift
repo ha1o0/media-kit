@@ -8,7 +8,7 @@ import Foundation
 enum HDRPictureInPictureTags {
   static func apply(_ pixel: CVPixelBuffer, kind: DecodedPictureInPictureColorPolicy.Kind,
                     yuv: Bool) {
-    guard kind != .sdr, #available(iOS 11.0, macOS 10.13, *) else { return }
+    guard kind != .sdr, #available(iOS 11.0, tvOS 15.0, macOS 10.13, *) else { return }
     func set(_ key: CFString, _ value: CFString) {
       if let current = CVBufferGetAttachment(pixel, key, nil)?.takeUnretainedValue(),
         CFEqual(current, value) { return }
@@ -51,7 +51,7 @@ final class HDRPictureInPictureFrameConverter {
   }
 
   func convert(_ source: CVPixelBuffer, colorSpace: Int32) -> CVPixelBuffer? {
-    guard #available(iOS 14.1, macOS 11.0, *) else { return nil }
+    guard #available(iOS 14.1, tvOS 15.0, macOS 11.0, *) else { return nil }
     let format = CVPixelBufferGetPixelFormatType(source)
     guard format == kCVPixelFormatType_ARGB2101010LEPacked ||
       format == kCVPixelFormatType_64RGBAHalf else { return nil }

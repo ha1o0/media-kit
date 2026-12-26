@@ -32,7 +32,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
     super.init()
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       // VideoOutput owns the render context on its worker, including swaps.
       initMPV()
     #else
@@ -118,7 +118,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
   func renderVideoFrame(_ size: CGSize, needsDecodedFrame: Bool) -> Bool {
     guard let renderContext = renderContext else { return false }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       guard !needsDecodedFrame || MPVHelpers.prepareDecodedPictureInPictureFrame(renderContext) else { return false }
     #endif
     let textureContext = textureContexts.nextAvailable()
@@ -161,7 +161,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
     ]
 
     let status = mpv_render_context_render(renderContext, &params)
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       guard status >= 0 else {
         textureContexts.recycle(textureContext!)
         return false
@@ -173,6 +173,6 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
   extension TextureSW: IOSVideoFrameTexture {}
 #endif

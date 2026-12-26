@@ -64,8 +64,8 @@ abstract class NativeLibrary {
         'Mpv.framework/Mpv',
       ],
       'tvos': [
-        '@rpath/libmpv.2.dylib',
         'Mpv.framework/Mpv',
+        '@rpath/libmpv.2.dylib',
       ],
       'android': [
         'libmpv.so',

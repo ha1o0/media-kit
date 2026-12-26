@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-#if os(iOS)
+#if os(iOS) || os(tvOS)
   import Accelerate
   import AVFoundation
   import UIKit
@@ -41,7 +41,7 @@ public class VideoOutput: NSObject {
   private let worker: Worker = .init()
   private var width: Int64?
   private var height: Int64?
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     private var texture: IOSVideoFrameTexture!
   #else
     private var texture: ResizableTextureProtocol!
@@ -49,7 +49,7 @@ public class VideoOutput: NSObject {
   private var textureId: Int64 = -1
   private var currentSize: CGSize = CGSize.zero
   private var disposed: Bool = false
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     private enum PiPFrameSource { case undecided, composited, decoded }
     private let inlineTexture = InlineVideoTexture()
     private var displayedSize = CGSize.zero
@@ -131,8 +131,8 @@ public class VideoOutput: NSObject {
 
     super.init()
 
-    #if os(iOS)
-      if #available(iOS 16.0, *) {
+    #if os(iOS) || os(tvOS)
+      if #available(iOS 16.0, tvOS 16.0, *) {
         potentialHdrHeadroom = Double(UIScreen.main.potentialEDRHeadroom)
       }
       pipObserver = NotificationCenter.default.addObserver(
@@ -202,7 +202,7 @@ public class VideoOutput: NSObject {
         ) { [weak self] _ in
           self?.appActivity.isActive = active
           let headroom: Double
-          if #available(iOS 16.0, *) {
+          if #available(iOS 16.0, tvOS 16.0, *) {
             headroom = Double(UIScreen.main.potentialEDRHeadroom)
           } else { headroom = 1 }
           self?.worker.enqueue { [weak self] in
@@ -233,7 +233,7 @@ public class VideoOutput: NSObject {
   }
 
   deinit {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       if let observer = pipObserver { NotificationCenter.default.removeObserver(observer) }
       if let observer = hdrPipRejectionObserver { NotificationCenter.default.removeObserver(observer) }
       for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
@@ -246,12 +246,12 @@ public class VideoOutput: NSObject {
 
   public func setSize(width: Int64?, height: Int64?) {
     worker.enqueue {
-      #if os(iOS)
+      #if os(iOS) || os(tvOS)
         let changed = self.width != width || self.height != height
       #endif
       self.width = width
       self.height = height
-      #if os(iOS)
+      #if os(iOS) || os(tvOS)
         // A paused video has no next frame callback. Render the retained frame
         // after an IOSurface size change; _updateCallback keeps background/PiP
         // on its existing non-GPU path and checks disposal before rendering.
@@ -282,6 +282,28 @@ public class VideoOutput: NSObject {
   private var usesHdrSurface: Bool {
     #if os(iOS)
       return renderBackend == "iosurface-hdr" || usesDolbyVisionPassthrough
+    #elseif os(tvOS)
+      if #available(tvOS 26.0, *) {
+        return renderBackend == "iosurface-hdr" || usesDolbyVisionPassthrough
+      }
+      return usesDolbyVisionPassthrough
+    #else
+      return false
+    #endif
+  }
+
+  /// Whether the platform's CAMetalLayer can present PQ/HLG directly.
+  /// On tvOS 15–25, CAMetalLayer lacks wantsExtendedDynamicRangeContent, so
+  /// non-Dolby HDR stays tone-mapped to sRGB while Dolby Vision still uses
+  /// AVSampleBufferDisplayLayer directly.
+  private var supportsMetalHdrLayer: Bool {
+    #if os(iOS)
+      return usesHdrSurface
+    #elseif os(tvOS)
+      if #available(tvOS 26.0, *) {
+        return usesHdrSurface
+      }
+      return false
     #else
       return false
     #endif
@@ -292,20 +314,20 @@ public class VideoOutput: NSObject {
   /// equalizer, shaders, zoom and tone mapping); libmpv draws only the OSD
   /// and subtitles above them.
   private var usesDolbyVisionPassthrough: Bool {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       return renderBackend == "iosurface-hdr+dovi"
     #else
       return false
     #endif
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     func matchesTextureId(_ id: Int64) -> Bool { textureId == id }
 
     var hdrState: [String: Any] {
       var headroom = 1.0
       var currentHeadroom = 1.0
-      if #available(iOS 16.0, *) {
+      if #available(iOS 16.0, tvOS 16.0, *) {
         headroom = Double(UIScreen.main.potentialEDRHeadroom)
         currentHeadroom = Double(UIScreen.main.currentEDRHeadroom)
       }
@@ -450,14 +472,14 @@ public class VideoOutput: NSObject {
   private func createTexture(hardware requestedHardwareAcceleration: Bool) {
     // A request for the new backend may still be paired with the old locked
     // libmpv. Fall back without requiring a different app or player session.
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       let wantsIosSurface = renderBackend == "iosurface" ||
         renderBackend == "iosurface+decoded-pip" || usesHdrSurface
       if requestedHardwareAcceleration, wantsIosSurface,
-        let metal = TextureIOSurface(handle: handle, hdrOutput: usesHdrSurface, updateCallback: { [weak self] in
+        let metal = TextureIOSurface(handle: handle, hdrOutput: supportsMetalHdrLayer, updateCallback: { [weak self] in
           self?.updateCallback()
         }) {
-        NSLog("VideoOutput: using gpu-next / Vulkan / MoltenVK IOSurface%@", usesHdrSurface ? " with EDR" : "")
+        NSLog("VideoOutput: using gpu-next / Vulkan / MoltenVK IOSurface%@", supportsMetalHdrLayer ? " with EDR" : "")
         metal.potentialHdrHeadroom = potentialHdrHeadroom
         hasUsedIosSurface = true
         releasePictureInPictureRenderContext = { [weak metal] in metal?.releaseRenderContext() }
@@ -473,27 +495,42 @@ public class VideoOutput: NSObject {
 
     NSLog("VideoOutput: enableHardwareAcceleration: \(enableHardwareAcceleration)")
     if VideoOutput.isSimulator {
-      NSLog("VideoOutput: using software rendering on the iOS simulator")
+      #if os(tvOS)
+        NSLog("VideoOutput: using software rendering on the tvOS simulator")
+      #else
+        NSLog("VideoOutput: using software rendering on the iOS simulator")
+      #endif
     }
 
     if enableHardwareAcceleration {
-      let hardware = TextureHW(
-        handle: handle,
-        renderBackend: legacyBackend,
-        updateCallback: { [weak self] in self?.updateCallback() }
-      )
-      #if os(iOS)
-        releasePictureInPictureRenderContext = { [weak hardware] in hardware?.releaseRenderContext() }
-        texture = hardware
+      #if os(tvOS)
+        // tvOS has no OpenGL ES fallback; use software rendering if MoltenVK
+        // IOSurface initialization fails or was explicitly disabled.
+        let software = TextureSW(
+          handle: handle,
+          updateCallback: { [weak self] in self?.updateCallback() }
+        )
+        releasePictureInPictureRenderContext = { [weak software] in software?.releaseRenderContext() }
+        texture = software
       #else
-        texture = SafeResizableTexture(hardware)
+        let hardware = TextureHW(
+          handle: handle,
+          renderBackend: legacyBackend,
+          updateCallback: { [weak self] in self?.updateCallback() }
+        )
+        #if os(iOS)
+          releasePictureInPictureRenderContext = { [weak hardware] in hardware?.releaseRenderContext() }
+          texture = hardware
+        #else
+          texture = SafeResizableTexture(hardware)
+        #endif
       #endif
     } else {
       let software = TextureSW(
         handle: handle,
         updateCallback: { [weak self] in self?.updateCallback() }
       )
-      #if os(iOS)
+      #if os(iOS) || os(tvOS)
         releasePictureInPictureRenderContext = { [weak software] in software?.releaseRenderContext() }
         texture = software
       #else
@@ -504,13 +541,13 @@ public class VideoOutput: NSObject {
   }
 
   private func registerTextureOnMainThread() {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       guard textureId < 0 else { return }
     #endif
     DispatchQueue.main.sync { [weak self] in self?.registerTextureId() }
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     private func updatePictureInPictureRenderer() {
       guard !disposed else { return }
       // AVKit's automatic-start callback may follow willResignActive. Drain
@@ -564,7 +601,7 @@ public class VideoOutput: NSObject {
   // Must be run on the main thread
   private func registerTextureId() {
     // Textures must be registered on the platform thread.
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       textureId = registry.register(inlineTexture)
     #else
       textureId = registry.register(texture)
@@ -583,7 +620,7 @@ public class VideoOutput: NSObject {
     }
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     public func copyArtwork(completion: @escaping (Data?) -> Void) {
       worker.enqueue { [weak self] in
         let data: Data?
@@ -620,7 +657,7 @@ public class VideoOutput: NSObject {
 
   private func _updateCallback() {
     guard !disposed, texture != nil else { return }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       if pipPolicy.appIsActive != appActivity.isActive {
         pipPolicy.appIsActive = appActivity.isActive
         updatePictureInPictureRenderer()
@@ -633,7 +670,7 @@ public class VideoOutput: NSObject {
       if recoverFailedGpuRenderer() { return }
     #endif
     let logicalSize = videoSize
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       var size = logicalSize
       if pipRendering && max(size.width, size.height) > 640 {
         let ratio = 640 / max(size.width, size.height)
@@ -655,7 +692,7 @@ public class VideoOutput: NSObject {
       currentSize = size
 
       texture.resize(size)
-      #if !os(iOS)
+      #if !os(iOS) && !os(tvOS)
         DispatchQueue.main.sync { [weak self] in
           guard let that = self else { return }
           // textureUpdateCallback must run on the main thread
@@ -668,7 +705,7 @@ public class VideoOutput: NSObject {
       return
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       if renderDolbyVisionFrame(size, logicalSize: logicalSize) { return }
       currentDolbyVisionFrame = nil
       let renderStart = measuresRenderTime ? CFAbsoluteTimeGetCurrent() : 0
@@ -704,7 +741,7 @@ public class VideoOutput: NSObject {
     #endif
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     /// The kind of raw decoder sample AVKit may present, or nil when the
     /// picture needs mpv's compositor (subtitles, equalizer, geometry, DV P5).
     private func decodedPictureInPictureKind() -> DecodedPictureInPictureColorPolicy.Kind? {
@@ -754,7 +791,7 @@ public class VideoOutput: NSObject {
       if kind == .sdr {
         guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
           format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return false }
-        if #available(iOS 11.0, *),
+        if #available(iOS 11.0, tvOS 15.0, *),
           let transfer = CVBufferGetAttachment(pixel, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
           CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_2100_HLG) ||
             CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
@@ -1033,7 +1070,7 @@ public class VideoOutput: NSObject {
       let colorSpace = (texture as? TextureIOSurface)?.currentColorSpace ?? 0
       let minimum = (texture as? TextureIOSurface)?.hdrMinLuminance ?? 0.0001
       let peak = (texture as? TextureIOSurface)?.hdrMaxLuminance ?? 1000
-      let hdrActive = usesHdrSurface && colorSpace != 0
+      let hdrActive = supportsMetalHdrLayer && colorSpace != 0
       let frame = hdrActive ? inlineTexture.latestFrame : nil
       DispatchQueue.main.sync { [weak self] in
         guard let self = self, !self.disposed, self.textureId >= 0,

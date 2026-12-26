@@ -91,9 +91,15 @@ final class HDRMetalSurfaceView: UIView {
       "pixelFormat": currentFrame.map { CVPixelBufferGetPixelFormatType($0.pixel) as Any } ?? NSNull(),
       "layerColorSpace": metalLayer.colorspace?.name.map { $0 as String } ?? NSNull(),
       "wantsEDR": NSNull()]
-    if #available(iOS 16.0, *), dolby == nil {
-      display["wantsEDR"] = metalLayer.wantsExtendedDynamicRangeContent
-    }
+    #if os(iOS)
+      if #available(iOS 16.0, *), dolby == nil {
+        display["wantsEDR"] = metalLayer.wantsExtendedDynamicRangeContent
+      }
+    #elseif os(tvOS)
+      if #available(tvOS 26.0, *), dolby == nil {
+        display["wantsEDR"] = metalLayer.preferredDynamicRange != .standard
+      }
+    #endif
     if let dolby = dolby { display["dolbyVision"] = dolby }
     return display
   }
@@ -114,6 +120,9 @@ final class HDRMetalSurfaceView: UIView {
     super.init(frame: frame)
     isOpaque = true
     backgroundColor = .black
+    #if os(tvOS)
+      isUserInteractionEnabled = false
+    #endif
     metalLayer.device = device
     metalLayer.pixelFormat = .bgr10a2Unorm
     metalLayer.framebufferOnly = false
@@ -299,30 +308,55 @@ final class HDRMetalSurfaceView: UIView {
       configuredLuminance?.1 != maxLuminance else { return }
     configuredColorSpace = colorSpace
     configuredLuminance = (minLuminance, maxLuminance)
-    if #available(iOS 16.0, *) {
-      metalLayer.wantsExtendedDynamicRangeContent = colorSpace != 0
-      metalLayer.edrMetadata = nil
-    }
-    switch colorSpace {
-    case Int32(MPV_RENDER_IOSURFACE_COLOR_SPACE_HLG.rawValue):
-      if #available(iOS 13.4, *) {
-        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
-      }
-      if #available(iOS 16.0, *) { metalLayer.edrMetadata = CAEDRMetadata.hlg }
-    case Int32(MPV_RENDER_IOSURFACE_COLOR_SPACE_HDR10.rawValue):
-      if #available(iOS 13.4, *) {
-        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
-      }
+    #if os(iOS)
       if #available(iOS 16.0, *) {
-        metalLayer.edrMetadata = CAEDRMetadata.hdr10(
-          minLuminance: minLuminance,
-          maxLuminance: maxLuminance,
-          opticalOutputScale: 10000
-        )
+        metalLayer.wantsExtendedDynamicRangeContent = colorSpace != 0
+        metalLayer.edrMetadata = nil
       }
-    default:
-      metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-    }
+      switch colorSpace {
+      case Int32(MPV_RENDER_IOSURFACE_COLOR_SPACE_HLG.rawValue):
+        if #available(iOS 13.4, *) {
+          metalLayer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
+        }
+        if #available(iOS 16.0, *) { metalLayer.edrMetadata = CAEDRMetadata.hlg }
+      case Int32(MPV_RENDER_IOSURFACE_COLOR_SPACE_HDR10.rawValue):
+        if #available(iOS 13.4, *) {
+          metalLayer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
+        }
+        if #available(iOS 16.0, *) {
+          metalLayer.edrMetadata = CAEDRMetadata.hdr10(
+            minLuminance: minLuminance,
+            maxLuminance: maxLuminance,
+            opticalOutputScale: 10000
+          )
+        }
+      default:
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+      }
+    #elseif os(tvOS)
+      // CAMetalLayer.wantsExtendedDynamicRangeContent and CAEDRMetadata are
+      // unavailable on tvOS. Dolby Vision uses AVSampleBufferDisplayLayer;
+      // tvOS 26+ can opt into high dynamic range on CAMetalLayer directly.
+      if #available(tvOS 26.0, *) {
+        metalLayer.preferredDynamicRange = colorSpace != 0 ? .high : .standard
+      }
+      switch colorSpace {
+      case Int32(MPV_RENDER_IOSURFACE_COLOR_SPACE_HLG.rawValue):
+        if #available(tvOS 26.0, *) {
+          metalLayer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
+        } else {
+          metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        }
+      case Int32(MPV_RENDER_IOSURFACE_COLOR_SPACE_HDR10.rawValue):
+        if #available(tvOS 26.0, *) {
+          metalLayer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
+        } else {
+          metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        }
+      default:
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+      }
+    #endif
   }
 }
 
@@ -380,6 +414,9 @@ final class HDRMetalViewportView: UIView {
     super.init(frame: frame)
     clipsToBounds = true
     backgroundColor = .black
+    #if os(tvOS)
+      isUserInteractionEnabled = false
+    #endif
     addSubview(surfaceView)
   }
 
@@ -413,9 +450,11 @@ final class HDRMetalViewportView: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    // The root is the child of FlutterTouchInterceptingView; the inner video
-    // no longer has the ancestry the touch-routing patch expects.
-    PlatformViewBackdropTouchRouting.install(for: self)
+    #if os(iOS)
+      // The root is the child of FlutterTouchInterceptingView; the inner video
+      // no longer has the ancestry the touch-routing patch expects.
+      PlatformViewBackdropTouchRouting.install(for: self)
+    #endif
   }
 }
 

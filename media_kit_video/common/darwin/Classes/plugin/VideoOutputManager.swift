@@ -27,7 +27,7 @@ public class VideoOutputManager: NSObject {
     self.videoOutputs[handle] = videoOutput
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     func hdrState(handle: Int64) -> [String: Any]? { videoOutputs[handle]?.hdrState }
 
     func probeGpuRecovery(handle: Int64, completion: @escaping (Bool) -> Void) {
@@ -74,7 +74,7 @@ public class VideoOutputManager: NSObject {
     return videoOutput!.setPostProcessingEffect(effect, enabled: enabled)
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     public func copyArtwork(handle: Int64, completion: @escaping (Data?) -> Void) {
       guard let output = videoOutputs[handle] else {
         completion(nil)

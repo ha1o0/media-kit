@@ -28,7 +28,7 @@ public class MediaKitVideoPlugin: NSObject, FlutterPlugin {
       utils: utils
     )
     registrar.addMethodCallDelegate(instance, channel: channel)
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       let factory = HDRMetalVideoPlatformViewFactory { [weak instance] textureId, view in
         instance?.videoOutputManager.attachHdrView(textureId: textureId, view: view)
       }
@@ -40,7 +40,7 @@ public class MediaKitVideoPlugin: NSObject, FlutterPlugin {
   private let channel: FlutterMethodChannel
   private let videoOutputManager: VideoOutputManager
   private let utils: UtilsProtocol?
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     private var hdrViewFactory: HDRMetalVideoPlatformViewFactory?
   #endif
 
@@ -69,7 +69,7 @@ public class MediaKitVideoPlugin: NSObject, FlutterPlugin {
       handleSetAnime4KEnabledMethodCall(call.arguments, result)
     case "VideoOutputManager.SetPostProcessingEffect":
       handleSetPostProcessingEffectMethodCall(call.arguments, result)
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
       case "IOSHdrVideoView.UpdateLayout":
         guard let args = call.arguments as? [String: Any],
           let viewId = args["viewId"] as? NSNumber else {

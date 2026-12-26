@@ -66,7 +66,7 @@ public class SwappableObjectManager<T> {
     updateCurrent()
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     // Return a write target that could not be rendered without exposing it.
     func recycle(_ object: T) {
       lock.lock()

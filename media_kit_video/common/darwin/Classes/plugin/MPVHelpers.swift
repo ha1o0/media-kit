@@ -6,7 +6,7 @@ import Foundation
 #endif
 
 public enum MPVHelpers {
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
     // Called on the owning render worker (and with the current EAGL context
     // for GLES). A new context can request dummy redraws before video exists.
     // Consume any queued redraw without letting it replace the held PiP frame.
