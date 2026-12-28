@@ -1718,6 +1718,8 @@ class MaterialSeekBar extends StatefulWidget {
 
 class MaterialSeekBarState extends State<MaterialSeekBar> {
   bool tapped = false;
+  bool _previewActive = false;
+  ValueChanged<Duration?>? _onSeekPreviewChanged;
   double slider = 0.0;
 
   late bool playing = controller(context).player.state.playing;
@@ -1750,6 +1752,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _onSeekPreviewChanged = _theme(context).onSeekPreviewChanged;
     if (subscriptions.isEmpty && widget.delta == null) {
       subscriptions.addAll(
         [
@@ -1785,11 +1788,31 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
     }
   }
 
+  void _emitSeekPreview(Duration? target) {
+    final callback = _theme(context).onSeekPreviewChanged;
+    _onSeekPreviewChanged = callback;
+    if (target != null) {
+      _previewActive = true;
+    } else {
+      _previewActive = false;
+    }
+    callback?.call(target);
+  }
+
   @override
   void dispose() {
     widget.delta?.removeListener(listener);
     for (final subscription in subscriptions) {
       subscription.cancel();
+    }
+    if (_previewActive) {
+      final clear = _onSeekPreviewChanged;
+      final onEnd = widget.onSeekEnd;
+      _previewActive = false;
+      scheduleMicrotask(() {
+        clear?.call(null);
+        onEnd?.call();
+      });
     }
     super.dispose();
   }
@@ -1863,7 +1886,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
       tapped = true;
       slider = percent.clamp(0.0, 1.0);
     });
-    _theme(context).onSeekPreviewChanged?.call(duration * slider);
+    _emitSeekPreview(duration * slider);
     if (!_theme(context).seekOnRelease) {
       controller(context).player.seek(duration * slider);
     }
@@ -1878,7 +1901,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
 
   void onPointerUp() {
     if (!tapped) return;
-    _theme(context).onSeekPreviewChanged?.call(null);
+    _emitSeekPreview(null);
     widget.onSeekEnd?.call();
     setState(() {
       // Explicitly set the position to prevent the slider from jumping.
@@ -1894,7 +1917,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
       tapped = true;
       slider = percent.clamp(0.0, 1.0);
     });
-    _theme(context).onSeekPreviewChanged?.call(duration * slider);
+    _emitSeekPreview(duration * slider);
   }
 
   void onPanDown(DragDownDetails e, BoxConstraints constraints) {
@@ -1903,7 +1926,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
       tapped = true;
       slider = percent.clamp(0.0, 1.0);
     });
-    _theme(context).onSeekPreviewChanged?.call(duration * slider);
+    _emitSeekPreview(duration * slider);
   }
 
   void onPanUpdate(DragUpdateDetails e, BoxConstraints constraints) {
@@ -1912,7 +1935,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
       tapped = true;
       slider = percent.clamp(0.0, 1.0);
     });
-    _theme(context).onSeekPreviewChanged?.call(duration * slider);
+    _emitSeekPreview(duration * slider);
   }
 
   /// Returns the current playback position in percentage.
@@ -1950,7 +1973,7 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
               onPointerDown: (e) => onPointerDown(),
               onPointerUp: (e) => onPointerUp(),
               onPointerCancel: (_) {
-                _theme(context).onSeekPreviewChanged?.call(null);
+                _emitSeekPreview(null);
                 widget.onSeekEnd?.call();
                 setState(() => tapped = false);
               },
