@@ -205,9 +205,13 @@ class VideoControllerConfiguration {
   final bool androidNativeHdr;
 
   /// Prefer zero-copy `mediacodec_embed` direct output onto a native
-  /// SurfaceView (including SDR sources) on legacy Android TV devices.
+  /// SurfaceView (including SDR sources) on Android TV devices.
   /// Falls back to the GPU renderer if the decoder or native option is missing.
   final bool androidDirectSurface;
+
+  /// Prefer zero-copy `mediacodec` before `mediacodec-copy` for ordinary HDR
+  /// sources when using automatic decoding on Android TV devices.
+  final bool androidPreferZeroCopyHdr;
 
   /// {@macro video_controller_configuration}
   const VideoControllerConfiguration({
@@ -224,6 +228,7 @@ class VideoControllerConfiguration {
     this.androidAttachSurfaceAfterVideoParameters,
     this.androidNativeHdr = false,
     this.androidDirectSurface = false,
+    this.androidPreferZeroCopyHdr = false,
   });
 
   /// Returns a copy of this class with the given fields replaced by the new values.
@@ -241,11 +246,14 @@ class VideoControllerConfiguration {
     bool? androidAttachSurfaceAfterVideoParameters,
     bool? androidNativeHdr,
     bool? androidDirectSurface,
+    bool? androidPreferZeroCopyHdr,
   }) =>
       VideoControllerConfiguration(
         vo: vo ?? this.vo,
         androidNativeHdr: androidNativeHdr ?? this.androidNativeHdr,
         androidDirectSurface: androidDirectSurface ?? this.androidDirectSurface,
+        androidPreferZeroCopyHdr:
+            androidPreferZeroCopyHdr ?? this.androidPreferZeroCopyHdr,
         hwdec: hwdec ?? this.hwdec,
         scale: scale ?? this.scale,
         width: width ?? this.width,

@@ -79,6 +79,8 @@ class AndroidVideoController extends PlatformVideoController {
   bool _closing = false;
   bool _supportsDirectOutput = false;
   bool _directAllowed = false;
+  bool _directFailed = false;
+  bool _directReentering = false;
   bool _directSourceIsHdr = false;
   bool _directActive = false;
   int _subtitleWid = 0;
@@ -92,6 +94,7 @@ class AndroidVideoController extends PlatformVideoController {
   final _frameGate = AndroidNativeFrameGate();
   StreamSubscription<Duration>? _positionSubscription;
   Timer? _nonSeekableRevealTimer;
+  Timer? _directReenterTimer;
 
   bool get _canRevealNativeFrame =>
       !_disposed &&
@@ -176,11 +179,16 @@ class AndroidVideoController extends PlatformVideoController {
         .catchError((Object _) {}));
   }
 
-  Future<void> _leaveDirectOutput() async {
+  Future<void> _leaveDirectOutput({bool failed = false}) async {
     if (!_directActive || _closing || _disposed) return;
+    _directReenterTimer?.cancel();
+    _directReenterTimer = null;
+    final wasHdr = _directSourceIsHdr;
+    if (failed) _directFailed = true;
     _directAllowed = false;
     _directSourceIsHdr = false;
-    if (configuration.androidDirectSurface && !_nativeHdrSupported) {
+    if (configuration.androidDirectSurface &&
+        (!_nativeHdrSupported || !wasHdr)) {
       androidNativeSurface.value = false;
       // Wait for AndroidNativeVideo unmount -> onTextureUpdate to switch wid
       // to the Flutter Texture surface instead of binding vo=gpu onto the
@@ -198,7 +206,7 @@ class AndroidVideoController extends PlatformVideoController {
             entry.text.contains('Error while decoding') ||
             entry.text.contains('Cannot load libass') ||
             entry.text.contains('Failed to create hwdevice'))) {
-      unawaited(_leaveDirectOutput());
+      unawaited(_leaveDirectOutput(failed: true));
     }
     final recovery = _dolbyGpuRecovery;
     if (!_directActive &&
@@ -245,6 +253,188 @@ class AndroidVideoController extends PlatformVideoController {
           }
         });
       }
+    }
+  }
+
+  void _afterPropertySet(String property, String value) {
+    final directSurfaceEnabled = configuration.androidDirectSurface ||
+        const bool.fromEnvironment('BOTA_ANDROID_DIRECT_OUTPUT',
+            defaultValue: false);
+    if (!directSurfaceEnabled ||
+        !_supportsDirectOutput ||
+        _directActive ||
+        _directFailed ||
+        _nativeSurfaceFailed ||
+        _preparingOutput ||
+        _directReentering ||
+        _closing ||
+        _disposed) {
+      return;
+    }
+    if (!androidDirectOutputCanReenter(
+      property,
+      value,
+      allowSdr: configuration.androidDirectSurface,
+      hdrActive: _nativeHdrSupported && _directSourceIsHdr,
+      sourceIsHdr: _directSourceIsHdr,
+    )) {
+      return;
+    }
+    // Debounce sequential setting updates (e.g. HDR output mode writes several
+    // properties) before re-evaluating direct output eligibility.
+    _directReenterTimer?.cancel();
+    final generation = _outputGeneration;
+    _directReenterTimer = Timer(const Duration(milliseconds: 60), () {
+      if (_disposed ||
+          _closing ||
+          _directActive ||
+          _directFailed ||
+          _nativeSurfaceFailed ||
+          _preparingOutput ||
+          generation != _outputGeneration) {
+        return;
+      }
+      unawaited(_reenterDirectOutput(generation));
+    });
+  }
+
+  Future<bool> _evaluateDirectOutput({
+    required Object? decoded,
+    required String currentDecoder,
+    required bool hasHdrTracks,
+  }) async {
+    final directSurfaceRequested = configuration.androidDirectSurface;
+    if (!(directSurfaceRequested ||
+            const bool.fromEnvironment('BOTA_ANDROID_DIRECT_OUTPUT',
+                defaultValue: false)) ||
+        !_supportsDirectOutput ||
+        !(directSurfaceRequested || _nativeHdrSupported) ||
+        _nativeSurfaceFailed ||
+        decoded is! List) {
+      return false;
+    }
+    Future<String> value(String key) =>
+        platform.getProperty(key, waitForInitialization: false);
+    var customProcessing = false;
+    String? customProcessingReason;
+    final hdrOutputActive = _nativeHdrSupported && hasHdrTracks;
+    final processingKeys = [
+      'brightness',
+      'contrast',
+      'saturation',
+      'gamma',
+      'hue',
+      if (hdrOutputActive) ...[
+        'sub-hdr-peak',
+        'image-subs-hdr-peak',
+        'secondary-sub-hdr-peak',
+        'secondary-image-subs-hdr-peak',
+      ],
+    ];
+    for (final key in processingKeys) {
+      final configured = await value(key);
+      if (configured.isNotEmpty &&
+          androidDirectOutputNeedsRenderer(
+            key,
+            configured,
+            allowSdr: directSurfaceRequested,
+            hdrActive: hdrOutputActive,
+          )) {
+        customProcessing = true;
+        customProcessingReason = '$key=$configured';
+        break;
+      }
+    }
+    final hdrHint = await value('target-colorspace-hint');
+    final forceSdrToneMap =
+        (_nativeHdrSupported && hdrHint == 'no') ||
+        await value('user-data/floe-sdr-tone-map') == 'yes';
+    if (!customProcessing &&
+        androidDirectOutputEligible(
+          decoder: currentDecoder,
+          tracks: decoded,
+          hdrHint: hdrHint,
+          filters: await value('vf'),
+          shaders: await value('glsl-shaders'),
+          deinterlace: await value('deinterlace'),
+          allowSdr: directSurfaceRequested,
+          forceSdrToneMap: forceSdrToneMap,
+        )) {
+      final track = decoded
+          .cast<Map>()
+          .firstWhere((t) => t['type'] == 'video' && t['selected'] == true);
+      if (directSurfaceRequested && (!hasHdrTracks || !_nativeHdrSupported)) {
+        _directAllowed = true;
+        _directTransfer = '';
+      } else {
+        final adjusted = <String, Object?>{...track.cast<String, Object?>()};
+        _directAllowed = await _channel.invokeMethod<bool>(
+                'Utils.SupportsNativeVideo', adjusted) ??
+            false;
+        _directTransfer = hasHdrTracks
+            ? (track['demux-gamma'] == 'hlg' ? 'hlg' : 'pq')
+            : '';
+      }
+      debugPrint(
+        'AndroidVideoController: directSurface allowed=$_directAllowed '
+        'codec=${track['codec']} size=${track['demux-w']}x${track['demux-h']} '
+        'hdr=$hasHdrTracks tvDirect=$directSurfaceRequested subtitleOption=$_supportsDirectOutput',
+      );
+      return _directAllowed;
+    }
+    debugPrint(
+      'AndroidVideoController: directSurface skipped '
+      'customProcessing=$customProcessing($customProcessingReason) '
+      'decoder=$currentDecoder',
+    );
+    return false;
+  }
+
+  Future<void> _reenterDirectOutput(int generation) async {
+    if (_directReentering) return;
+    _directReentering = true;
+    try {
+      final tracks =
+          await platform.getProperty('track-list', waitForInitialization: false);
+      if (_disposed ||
+          _closing ||
+          _directActive ||
+          _directFailed ||
+          _preparingOutput ||
+          generation != _outputGeneration) {
+        return;
+      }
+      Object? decoded;
+      try {
+        decoded = jsonDecode(tracks);
+      } on FormatException {
+        return;
+      }
+      final currentDecoder =
+          await platform.getProperty('hwdec', waitForInitialization: false);
+      final hasHdrTracks = androidTracksHaveHdr(decoded);
+      final allowed = await _evaluateDirectOutput(
+        decoded: decoded,
+        currentDecoder: currentDecoder,
+        hasHdrTracks: hasHdrTracks,
+      );
+      if (!allowed ||
+          _disposed ||
+          _closing ||
+          _directActive ||
+          _directFailed ||
+          _preparingOutput ||
+          generation != _outputGeneration) {
+        return;
+      }
+      _directSourceIsHdr = hasHdrTracks;
+      _configuredDecoder = currentDecoder;
+      androidNativeSurface.value = true;
+      if (_nativeSurfaceSelected && _subtitleWid != 0) {
+        await widListener();
+      }
+    } finally {
+      _directReentering = false;
     }
   }
 
@@ -369,6 +559,9 @@ class AndroidVideoController extends PlatformVideoController {
   Future<void> _configureBeforeDecode() async {
     _directActive = false;
     _directAllowed = false;
+    _directFailed = false;
+    _directReenterTimer?.cancel();
+    _directReenterTimer = null;
     _directSourceIsHdr = false;
     _dolbyGpuRecovery = null;
     final tracks =
@@ -402,86 +595,14 @@ class AndroidVideoController extends PlatformVideoController {
     // Legacy Android TV devices also opt in via `androidDirectSurface` to avoid
     // mediacodec-copy + GLES texture upload overhead on weak GPUs.
     final directSurfaceRequested = configuration.androidDirectSurface;
-    if ((directSurfaceRequested ||
-            const bool.fromEnvironment('BOTA_ANDROID_DIRECT_OUTPUT',
-                defaultValue: false)) &&
-        _supportsDirectOutput &&
-        (directSurfaceRequested || _nativeHdrSupported) &&
-        !_nativeSurfaceFailed &&
-        decoded is List) {
-      Future<String> value(String key) =>
-          platform.getProperty(key, waitForInitialization: false);
-      var customProcessing = false;
-      String? customProcessingReason;
-      final hdrOutputActive = _nativeHdrSupported && hasHdrTracks;
-      final processingKeys = [
-        'brightness',
-        'contrast',
-        'saturation',
-        'gamma',
-        'hue',
-        if (hdrOutputActive) ...[
-          'sub-hdr-peak',
-          'image-subs-hdr-peak',
-          'secondary-sub-hdr-peak',
-          'secondary-image-subs-hdr-peak',
-        ],
-      ];
-      for (final key in processingKeys) {
-        final configured = await value(key);
-        if (configured.isNotEmpty &&
-            androidDirectOutputNeedsRenderer(
-              key,
-              configured,
-              allowSdr: directSurfaceRequested,
-              hdrActive: hdrOutputActive,
-            )) {
-          customProcessing = true;
-          customProcessingReason = '$key=$configured';
-          break;
-        }
-      }
-      if (!customProcessing &&
-          androidDirectOutputEligible(
-            decoder: currentDecoder,
-            tracks: decoded,
-            hdrHint: await value('target-colorspace-hint'),
-            filters: await value('vf'),
-            shaders: await value('glsl-shaders'),
-            deinterlace: await value('deinterlace'),
-            allowSdr: directSurfaceRequested,
-            forceSdrToneMap:
-                await value('user-data/floe-sdr-tone-map') == 'yes',
-          )) {
-        final track = decoded
-            .cast<Map>()
-            .firstWhere((t) => t['type'] == 'video' && t['selected'] == true);
-        if (directSurfaceRequested && !_nativeHdrSupported) {
-          _directAllowed = true;
-          _directTransfer = '';
-        } else {
-          final adjusted = <String, Object?>{...track.cast<String, Object?>()};
-          _directAllowed = await _channel.invokeMethod<bool>(
-                  'Utils.SupportsNativeVideo', adjusted) ??
-              false;
-          _directTransfer = hasHdrTracks
-              ? (track['demux-gamma'] == 'hlg' ? 'hlg' : 'pq')
-              : '';
-        }
-        debugPrint(
-          'AndroidVideoController: directSurface allowed=$_directAllowed '
-          'codec=${track['codec']} size=${track['demux-w']}x${track['demux-h']} '
-          'legacyDirect=$directSurfaceRequested subtitleOption=$_supportsDirectOutput',
-        );
-      } else {
-        debugPrint(
-          'AndroidVideoController: directSurface skipped '
-          'customProcessing=$customProcessing($customProcessingReason) '
-          'decoder=$currentDecoder',
-        );
-      }
-    }
-    if (directSurfaceRequested && !_directAllowed && !_nativeHdrSupported) {
+    await _evaluateDirectOutput(
+      decoded: decoded,
+      currentDecoder: currentDecoder,
+      hasHdrTracks: hasHdrTracks,
+    );
+    if (directSurfaceRequested &&
+        !_directAllowed &&
+        (!_nativeHdrSupported || !hasHdrTracks)) {
       androidNativeSurface.value = false;
     }
     final decoder = androidHardwareDecoderForTracks(
@@ -489,6 +610,7 @@ class AndroidVideoController extends PlatformVideoController {
       configuration.vo!,
       decoded,
       nativeHdr: _nativeHdrSupported,
+      preferZeroCopyHdr: configuration.androidPreferZeroCopyHdr,
     );
     if (decoder != currentDecoder) {
       await setProperty('file-local-options/hwdec', decoder);
@@ -564,6 +686,9 @@ class AndroidVideoController extends PlatformVideoController {
     _frameGate.resetForMedia();
     _notifyNativeFrameReady(false);
     _directAllowed = false;
+    _directFailed = false;
+    _directReenterTimer?.cancel();
+    _directReenterTimer = null;
     _directSourceIsHdr = false;
     _directActive = false;
     _fileVideoOutput = null;
@@ -590,6 +715,9 @@ class AndroidVideoController extends PlatformVideoController {
       final widValue = wid.value?.toString() ?? '0';
       // When --wid is 0, vo=null is required to avoid SIGSEGV.
       final wasDirect = _directActive;
+      if (_directAllowed && _nativeSurfaceSelected && _subtitleWid == 0) {
+        return;
+      }
       final direct = widValue != '0' &&
           _directAllowed &&
           _nativeSurfaceSelected &&
@@ -725,6 +853,7 @@ class AndroidVideoController extends PlatformVideoController {
     platform.onBeforeDecodeHooks.add(_onBeforeDecode);
     platform.onUnloadHooks.add(_onUnload);
     platform.beforePropertySet.add(_beforePropertySet);
+    platform.afterPropertySet.add(_afterPropertySet);
     platform.beforeCommand.add(_beforeCommand);
     platform.beforeScreenshot.add(_leaveDirectOutput);
     platform.addPlaybackRestartListener(_onPlaybackRestart);
@@ -949,11 +1078,14 @@ class AndroidVideoController extends PlatformVideoController {
     platform.onBeforeDecodeHooks.remove(_onBeforeDecode);
     platform.onUnloadHooks.remove(_onUnload);
     platform.beforePropertySet.remove(_beforePropertySet);
+    platform.afterPropertySet.remove(_afterPropertySet);
     platform.beforeCommand.remove(_beforeCommand);
     platform.beforeScreenshot.remove(_leaveDirectOutput);
     platform.removePlaybackRestartListener(_onPlaybackRestart);
     _nonSeekableRevealTimer?.cancel();
     _nonSeekableRevealTimer = null;
+    _directReenterTimer?.cancel();
+    _directReenterTimer = null;
     wid.removeListener(widListener);
     wid.dispose();
     await _positionSubscription?.cancel();

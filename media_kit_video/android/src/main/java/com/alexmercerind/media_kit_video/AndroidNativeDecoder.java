@@ -25,13 +25,18 @@ final class AndroidNativeDecoder {
         final boolean dolby = ("hevc".equals(codec) && (profile == 5 || profile == 8))
                 || ("av1".equals(codec) && profile == 10);
         final String gamma = String.valueOf(track.get("demux-gamma"));
-        final int desired = dolby ? Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION :
-                "hlg".equals(gamma) ? Display.HdrCapabilities.HDR_TYPE_HLG :
-                Display.HdrCapabilities.HDR_TYPE_HDR10;
-        boolean displaySupports = false;
-        for (int type : display.getHdrCapabilities().getSupportedHdrTypes())
-            displaySupports |= type == desired;
-        if (!displaySupports || (profile != 0 && !dolby)) return false;
+        final boolean isHdr = dolby || "hlg".equals(gamma) || "pq".equals(gamma);
+        if (isHdr) {
+            final int desired = dolby ? Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION :
+                    "hlg".equals(gamma) ? Display.HdrCapabilities.HDR_TYPE_HLG :
+                    Display.HdrCapabilities.HDR_TYPE_HDR10;
+            boolean displaySupports = false;
+            for (int type : display.getHdrCapabilities().getSupportedHdrTypes())
+                displaySupports |= type == desired;
+            if (!displaySupports || (profile != 0 && !dolby)) return false;
+        } else if (profile != 0) {
+            return false;
+        }
         try {
             if (dolby) mime = "video/dolby-vision";
             MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);

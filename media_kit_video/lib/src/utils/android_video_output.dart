@@ -75,6 +75,7 @@ String androidHardwareDecoderForTracks(
   String videoOutput,
   Object? tracks, {
   bool nativeHdr = false,
+  bool preferZeroCopyHdr = false,
 }) {
   if ((videoOutput == 'gpu' || videoOutput == 'gpu-next') &&
       const {
@@ -107,7 +108,7 @@ String androidHardwareDecoderForTracks(
         !_hasSelectedDolbyVisionProfile(tracks, const {20})) {
       if (configured == 'mediacodec') return configured;
       if (configured == 'mediacodec,mediacodec-copy' &&
-          androidTracksExceedCopyBudget(tracks)) {
+          (preferZeroCopyHdr || androidTracksExceedCopyBudget(tracks))) {
         return configured;
       }
     }

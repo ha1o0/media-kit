@@ -1281,6 +1281,9 @@ class NativePlayer extends PlatformPlayer {
         forceAsync: true,
         reportErrors: false,
       );
+      for (final listener in afterPropertySet.toList()) {
+        listener(property, value);
+      }
       return;
     }
 
@@ -1293,6 +1296,9 @@ class NativePlayer extends PlatformPlayer {
     );
     calloc.free(name);
     calloc.free(data);
+    for (final listener in afterPropertySet.toList()) {
+      listener(property, value);
+    }
   }
 
   /// Set a property without blocking the UI isolate on renderer/GPU work.
@@ -3016,6 +3022,7 @@ class NativePlayer extends PlatformPlayer {
   /// A video output may leave direct presentation before a processing option
   /// requires readable frames. Empty for ordinary video outputs.
   final List<Future<void> Function(String, String)> beforePropertySet = [];
+  final List<void Function(String, String)> afterPropertySet = [];
   final List<Future<void> Function(List<String>)> beforeCommand = [];
 
   /// Prepare an output which normally leaves decoded pixels on a Surface.

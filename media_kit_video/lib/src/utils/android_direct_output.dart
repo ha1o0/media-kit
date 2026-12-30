@@ -57,7 +57,7 @@ bool androidDirectOutputNeedsRenderer(
     case 'deinterlace':
       return !const {'no', 'false', '0', ''}.contains(value);
     case 'target-colorspace-hint':
-      return !allowSdr && value == 'no';
+      return (!allowSdr || (hdrActive && sourceIsHdr)) && value == 'no';
     case 'user-data/floe-sdr-tone-map':
       return allowSdr && !hdrActive && sourceIsHdr && value == 'yes';
     case 'sub-hdr-peak':
@@ -89,4 +89,40 @@ bool androidDirectCommandNeedsRenderer(List<String> command) {
       args[1] == 'glsl-shaders' &&
       args[2] != 'remove' &&
       args[2] != 'clr';
+}
+
+/// Whether setting [property] to [value] clears a condition that required GPU
+/// rendering, so direct output can be re-evaluated during playback.
+bool androidDirectOutputCanReenter(
+  String property,
+  String value, {
+  bool allowSdr = false,
+  bool hdrActive = true,
+  bool sourceIsHdr = false,
+}) {
+  const watchedProperties = {
+    'hwdec',
+    'vf',
+    'glsl-shaders',
+    'deinterlace',
+    'target-colorspace-hint',
+    'user-data/floe-sdr-tone-map',
+    'sub-hdr-peak',
+    'image-subs-hdr-peak',
+    'secondary-sub-hdr-peak',
+    'secondary-image-subs-hdr-peak',
+    'brightness',
+    'contrast',
+    'saturation',
+    'gamma',
+    'hue',
+  };
+  return watchedProperties.contains(property) &&
+      !androidDirectOutputNeedsRenderer(
+        property,
+        value,
+        allowSdr: allowSdr,
+        hdrActive: hdrActive,
+        sourceIsHdr: sourceIsHdr,
+      );
 }
