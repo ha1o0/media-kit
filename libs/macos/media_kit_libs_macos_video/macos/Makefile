@@ -1,7 +1,7 @@
 all: Frameworks/*.xcframework Frameworks/.symlinks
 
-MPV_XCFRAMEWORKS_VERSION=v2.26.2-macos.4
-MPV_XCFRAMEWORKS_SHA256SUM=4233c0c885704c37e339f725f782a4eeb86b6424523fe5d0adc13fa4752efe41
+MPV_XCFRAMEWORKS_VERSION=v2.26.2-macos.5
+MPV_XCFRAMEWORKS_SHA256SUM=487f143ced449cecb04f4b272d6afb4fdc2076f1f042de1a4c0a0e5875690fc7
 
 TAR=tar
 TAR_WILDCARDS_FLAG := $(shell ${TAR} --version 2>&1 | grep -q 'GNU' && echo "--wildcards" || echo "")
